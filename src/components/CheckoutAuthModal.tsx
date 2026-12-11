@@ -57,7 +57,7 @@ export function CheckoutAuthModal({
       recaptchaRef.current = null;
     }
     if (recaptchaHostRef.current) {
-      recaptchaHostRef.current.innerHTML = '';
+      recaptchaHostRef.current.replaceChildren();
     }
   };
 

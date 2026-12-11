@@ -120,7 +120,7 @@ export function InvoicePreviewModal({
             <p className="text-xs text-[#5C6360] mt-0.5 leading-relaxed">
               100 Feet Road, Indiranagar, Bengaluru, Karnataka — 560038
               <br />
-              Support: care@snackergy.in · FSSAI Lic. 11224334001892
+              Support: hello@snackergy.in · FSSAI Lic. 11224334001982
             </p>
           </div>
 

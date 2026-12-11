@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Package } from 'lucide-react';
 import type { Product } from '../data/products';
 
@@ -72,6 +72,10 @@ export function MonthlyBoxVisual({ className = '' }: { className?: string }) {
 
 export function ProductArtwork({ product, className = '' }: ProductArtworkProps) {
   const [hasError, setHasError] = useState(false);
+
+  useEffect(() => {
+    setHasError(false);
+  }, [product.image]);
 
   if (product.customVisual === 'monthly-box') {
     return <MonthlyBoxVisual className={className} />;

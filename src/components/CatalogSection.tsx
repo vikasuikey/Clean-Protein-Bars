@@ -167,9 +167,10 @@ export function CatalogSection({
         ) : (
           <div className="mt-8 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-7">
             {filteredProducts.map((product) => {
-              const savingsPercent = Math.round(
-                ((product.originalPrice - product.price) / product.originalPrice) * 100
-              );
+              const savingsPercent =
+                product.originalPrice > product.price
+                  ? Math.round(((product.originalPrice - product.price) / product.originalPrice) * 100)
+                  : 0;
 
               return (
                 <article
@@ -235,12 +236,16 @@ export function CatalogSection({
                           <span className="font-mono text-base font-semibold text-[#171918] tabular-nums">
                             {formatINR(product.price)}
                           </span>
-                          <span className="font-mono text-xs text-[#787F7C] line-through tabular-nums">
-                            {formatINR(product.originalPrice)}
-                          </span>
+                          {product.originalPrice > product.price && (
+                            <span className="font-mono text-xs text-[#787F7C] line-through tabular-nums">
+                              {formatINR(product.originalPrice)}
+                            </span>
+                          )}
                         </div>
                         <p className="text-[11px] text-[#007A6E] font-medium tabular-nums">
-                          Save {savingsPercent}% · {product.nutrition.servingSize}
+                          {savingsPercent > 0
+                            ? `Save ${savingsPercent}% · ${product.nutrition.servingSize}`
+                            : product.nutrition.servingSize}
                         </p>
                       </div>
 

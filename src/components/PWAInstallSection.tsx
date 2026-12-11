@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Download, Smartphone, X } from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 
@@ -16,10 +16,10 @@ export function PWAInstallSection({
 
   const modalVisible = showGuideModal || externalGuideOpen;
 
-  const closeGuide = () => {
+  const closeGuide = useCallback(() => {
     setShowGuideModal(false);
     onCloseExternalGuide?.();
-  };
+  }, [onCloseExternalGuide]);
 
   useEffect(() => {
     if (!modalVisible) return;
@@ -28,7 +28,7 @@ export function PWAInstallSection({
     };
     window.addEventListener('keydown', handleKey);
     return () => window.removeEventListener('keydown', handleKey);
-  }, [modalVisible]);
+  }, [modalVisible, closeGuide]);
 
   // Suppress install banner automatically when running in installed standalone mode
   if (isInstalled) {

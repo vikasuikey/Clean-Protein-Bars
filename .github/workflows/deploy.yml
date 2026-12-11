@@ -35,6 +35,7 @@ jobs:
       - name: Build production bundle for GitHub Pages
         env:
           VITE_BASE_PATH: /${{ github.event.repository.name || 'Clean-Protein-Bars' }}/
+          VITE_RAZORPAY_KEY_ID: ${{ vars.VITE_RAZORPAY_KEY_ID }}
         run: npm run build
 
       - name: Upload Pages artifact

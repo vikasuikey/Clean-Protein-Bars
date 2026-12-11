@@ -38,6 +38,7 @@ import { PaymentGatewayModal } from './PaymentGatewayModal';
 
 interface CartDrawerProps {
   isOpen: boolean;
+  isAuthModalOpen: boolean;
   items: CartItem[];
   promoCode: string | null;
   promoOffers: PromoOffer[];
@@ -63,6 +64,7 @@ type DrawerStep = 'bag' | 'checkout' | 'confirmed';
 
 export function CartDrawer({
   isOpen,
+  isAuthModalOpen,
   items,
   promoCode,
   promoOffers,
@@ -120,11 +122,19 @@ export function CartDrawer({
   useEffect(() => {
     if (!isOpen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key !== 'Escape') return;
+      if (
+        pendingSandboxPayment ||
+        isAuthModalOpen ||
+        document.body.classList.contains('invoice-preview-open')
+      ) {
+        return;
+      }
+      onClose();
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, onClose]);
+  }, [isOpen, onClose, pendingSandboxPayment, isAuthModalOpen]);
 
   useEffect(() => {
     if (!isOpen && step === 'confirmed') {
@@ -176,12 +186,12 @@ export function CartDrawer({
     }
   }, [user, savedCustomerShipping, customerProfileLoading]);
 
-  // If user signs out while on checkout step, return to bag
+  // If user signs out or bag becomes empty while on checkout step, return to bag
   useEffect(() => {
-    if (!user && step === 'checkout') {
+    if ((!user || items.length === 0) && step === 'checkout') {
       setStep('bag');
     }
-  }, [user, step]);
+  }, [user, items.length, step]);
 
   if (!isOpen) return null;
 
@@ -294,6 +304,8 @@ export function CartDrawer({
   ) => {
     const newOrder: OrderRecord = {
       orderId,
+      userId: user?.uid,
+      customerEmail: user?.email || undefined,
       createdAt: new Date().toISOString(),
       status: 'Confirmed — Preparing Shipment',
       paymentMethod,
@@ -314,13 +326,13 @@ export function CartDrawer({
     setSubmittingOrder(true);
     try {
       await onPlaceOrder(newOrder);
-      setPendingSandboxPayment(null);
       setIsEditingDelivery(false);
       setConfirmedOrder(newOrder);
       setStep('confirmed');
     } catch {
       setFormError('Payment succeeded, but saving the order failed. Please retry.');
     } finally {
+      setPendingSandboxPayment(null);
       setSubmittingOrder(false);
     }
   };

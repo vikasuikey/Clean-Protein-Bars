@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { createPortal } from 'react-dom';
 import {
   AlertCircle,
@@ -107,9 +107,26 @@ export function PaymentGatewayModal({
   const [pendingInstrument, setPendingInstrument] = useState('');
   const [pendingShouldDecline, setPendingShouldDecline] = useState(false);
   const [pendingDeclineMessage, setPendingDeclineMessage] = useState('');
+  const timersRef = useRef<number[]>([]);
+
+  const clearPendingTimers = () => {
+    for (const id of timersRef.current) {
+      window.clearTimeout(id);
+    }
+    timersRef.current = [];
+  };
 
   useEffect(() => {
-    if (!isOpen) return;
+    return () => {
+      clearPendingTimers();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isOpen) {
+      clearPendingTimers();
+      return;
+    }
     setMethod(availableMethods[0]);
     setStage('select');
     setFailureReason(null);
@@ -136,14 +153,15 @@ export function PaymentGatewayModal({
     outcome: 'success' | 'decline',
     declineMsg?: string
   ) => {
+    clearPendingTimers();
     setStage('processing');
     setProcessingLabel('Connecting to Sandbox Payment Gateway...');
 
-    window.setTimeout(() => {
+    const t1 = window.setTimeout(() => {
       setProcessingLabel('Verifying bank response & payment signature...');
     }, 450);
 
-    window.setTimeout(() => {
+    const t2 = window.setTimeout(() => {
       if (outcome === 'decline') {
         setFailureReason(
           declineMsg || 'Payment declined by sandbox bank (code: GATEWAY_TEST_DECLINE).'
@@ -161,6 +179,8 @@ export function PaymentGatewayModal({
         paymentInstrument: instrumentLabel,
       });
     }, 1050);
+
+    timersRef.current = [t1, t2];
   };
 
   const handleUpiSubmit = (e: FormEvent) => {

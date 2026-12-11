@@ -30,6 +30,24 @@ export function ProductDetailModal({
   const [activeTab, setActiveTab] = useState<DetailTab>('nutrition');
   const [customMix, setCustomMix] = useState<Record<string, number>>({});
 
+  const buildBalancedMix = (flavors: Product[]): Record<string, number> => {
+    const mix: Record<string, number> = {};
+    if (flavors.length === 0) return mix;
+    const activeFlavors = flavors.slice(0, Math.min(flavors.length, CUSTOM_BOX_TARGET));
+    const baseCount = Math.floor(CUSTOM_BOX_TARGET / activeFlavors.length);
+    let remainder = CUSTOM_BOX_TARGET - baseCount * activeFlavors.length;
+    flavors.forEach((f, idx) => {
+      if (idx < activeFlavors.length) {
+        const extra = remainder > 0 ? 1 : 0;
+        if (remainder > 0) remainder -= 1;
+        mix[f.id] = baseCount + extra;
+      } else {
+        mix[f.id] = 0;
+      }
+    });
+    return mix;
+  };
+
   useEffect(() => {
     if (!product) return;
     setSelectedPackId(product.packOptions[0]?.id ?? '');
@@ -37,11 +55,7 @@ export function ProductDetailModal({
     setActiveTab('nutrition');
 
     if (product.isCustomizableBox && flavorOptions.length > 0) {
-      const initialMix: Record<string, number> = {};
-      flavorOptions.forEach((f, idx) => {
-        initialMix[f.id] = idx < 4 ? 3 : 0;
-      });
-      setCustomMix(initialMix);
+      setCustomMix(buildBalancedMix(flavorOptions));
     }
   }, [product, flavorOptions]);
 
@@ -64,20 +78,17 @@ export function ProductDetailModal({
 
   const adjustFlavorCount = (flavorId: string, delta: number) => {
     setCustomMix((prev) => {
+      const prevTotal = Object.values(prev).reduce((sum, count) => sum + count, 0);
       const current = prev[flavorId] ?? 0;
       const nextVal = Math.max(0, current + delta);
-      const nextTotal = totalCustomBars - current + nextVal;
+      const nextTotal = prevTotal - current + nextVal;
       if (nextTotal > CUSTOM_BOX_TARGET) return prev;
       return { ...prev, [flavorId]: nextVal };
     });
   };
 
   const applyBalancedPreset = () => {
-    const preset: Record<string, number> = {};
-    flavorOptions.forEach((f, idx) => {
-      preset[f.id] = idx < 4 ? 3 : 0;
-    });
-    setCustomMix(preset);
+    setCustomMix(buildBalancedMix(flavorOptions));
   };
 
   const handleAdd = () => {
@@ -163,12 +174,16 @@ export function ProductDetailModal({
             <span className="font-mono text-2xl font-semibold text-[#171918] tabular-nums">
               {formatINR(selectedPack.price * quantity)}
             </span>
-            <span className="font-mono text-sm text-[#787F7C] line-through tabular-nums">
-              {formatINR(selectedPack.originalPrice * quantity)}
-            </span>
-            <span className="text-xs font-medium text-[#007A6E] tabular-nums">
-              Save {formatINR((selectedPack.originalPrice - selectedPack.price) * quantity)}
-            </span>
+            {selectedPack.originalPrice > selectedPack.price && (
+              <>
+                <span className="font-mono text-sm text-[#787F7C] line-through tabular-nums">
+                  {formatINR(selectedPack.originalPrice * quantity)}
+                </span>
+                <span className="text-xs font-medium text-[#007A6E] tabular-nums">
+                  Save {formatINR((selectedPack.originalPrice - selectedPack.price) * quantity)}
+                </span>
+              </>
+            )}
           </div>
 
           {/* Pack Option Selector */}

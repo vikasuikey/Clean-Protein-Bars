@@ -83,8 +83,11 @@ export function resolveProductImage(rawImage?: string): string | undefined {
   if (!rawImage) return undefined;
   const trimmed = rawImage.trim();
   if (!trimmed) return undefined;
-  if (/^https?:\/\//i.test(trimmed) || trimmed.startsWith('data:')) {
+  if (/^https?:\/\//i.test(trimmed)) {
     return trimmed;
+  }
+  if (/^[a-z][a-z0-9+.-]*:/i.test(trimmed)) {
+    return undefined;
   }
   const normalized = trimmed.replace(/^\/Clean-Protein-Bars\//, '').replace(/^\//, '');
   return assetPath(normalized);

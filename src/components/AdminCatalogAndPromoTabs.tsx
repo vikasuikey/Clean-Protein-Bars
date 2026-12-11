@@ -101,6 +101,7 @@ function createBlankProduct(): Product {
 interface AdminItemsTabProps {
   products: Product[];
   itemSalesMap: Map<string, ItemSalesStats>;
+  isVerifiedAdmin: boolean;
   onSaveProduct: (product: Product) => Promise<void>;
   onDeleteOrResetProduct: (product: Product) => Promise<void>;
 }
@@ -108,6 +109,7 @@ interface AdminItemsTabProps {
 export function AdminItemsTab({
   products,
   itemSalesMap,
+  isVerifiedAdmin,
   onSaveProduct,
   onDeleteOrResetProduct,
 }: AdminItemsTabProps) {
@@ -194,6 +196,11 @@ export function AdminItemsTab({
     if (!draft) return;
     setError(null);
 
+    if (!isVerifiedAdmin) {
+      setError('Click "Connect Cloud Sync (Google)" at the top first to save catalog changes.');
+      return;
+    }
+
     const cleanName = draft.name.trim();
     if (!cleanName) {
       setError('Please enter a product name.');
@@ -249,6 +256,10 @@ export function AdminItemsTab({
 
   const handleDeleteOrReset = async () => {
     if (!draft || isCreatingNew) return;
+    if (!isVerifiedAdmin) {
+      setError('Click "Connect Cloud Sync (Google)" at the top first to delete or reset items.');
+      return;
+    }
     setDeleting(true);
     setError(null);
     try {
@@ -808,12 +819,14 @@ export function AdminItemsTab({
 
 interface AdminPromosTabProps {
   promos: PromoOffer[];
+  isVerifiedAdmin: boolean;
   onSavePromo: (offer: PromoOffer) => Promise<void>;
   onDeletePromo: (code: string) => Promise<void>;
 }
 
 export function AdminPromosTab({
   promos,
+  isVerifiedAdmin,
   onSavePromo,
   onDeletePromo,
 }: AdminPromosTabProps) {
@@ -854,6 +867,11 @@ export function AdminPromosTab({
     setError(null);
     setNote(null);
 
+    if (!isVerifiedAdmin) {
+      setError('Click "Connect Cloud Sync (Google)" at the top first to save promo offers.');
+      return;
+    }
+
     const cleanCode = codeInput
       .trim()
       .toUpperCase()
@@ -893,6 +911,10 @@ export function AdminPromosTab({
   };
 
   const handleToggleActive = async (offer: PromoOffer) => {
+    if (!isVerifiedAdmin) {
+      setError('Click "Connect Cloud Sync (Google)" at the top first to pause or activate offers.');
+      return;
+    }
     setBusyCode(offer.code);
     setError(null);
     setNote(null);
@@ -907,6 +929,10 @@ export function AdminPromosTab({
   };
 
   const handleDelete = async (code: string) => {
+    if (!isVerifiedAdmin) {
+      setError('Click "Connect Cloud Sync (Google)" at the top first to delete or reset offers.');
+      return;
+    }
     setBusyCode(code);
     setError(null);
     setNote(null);

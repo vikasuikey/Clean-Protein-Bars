@@ -16,8 +16,8 @@ export function Header({ cartCount, onOpenCart, onOpenOrderTracker }: HeaderProp
       {bannerVisible && (
         <div className="bg-[#151B19] text-[#FAF9F6] h-9 px-4 flex items-center justify-center relative text-xs">
           <p className="truncate pr-6 text-[#FAF9F6]/90">
-            Free pan-India shipping above ₹999 · Use code{' '}
-            <span className="font-mono font-medium text-[#7FE0D4]">FIRST10</span> for 10% off your first box
+            Free pan-India shipping above ₹999 · New customers get automatic{' '}
+            <span className="font-mono font-medium text-[#7FE0D4]">20% OFF (WELCOME20)</span> on their first order
           </p>
           <button
             type="button"

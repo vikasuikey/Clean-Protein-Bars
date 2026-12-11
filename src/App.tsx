@@ -303,7 +303,9 @@ export default function App() {
       const existing = prev.find((item) => item.lineId === lineId);
       if (existing) {
         return prev.map((item) =>
-          item.lineId === lineId ? { ...item, quantity: item.quantity + quantity } : item
+          item.lineId === lineId
+            ? { ...item, quantity: Math.min(50, item.quantity + quantity) }
+            : item
         );
       }
       return [
@@ -317,7 +319,7 @@ export default function App() {
           packLabel: pack.label,
           unitPrice: pack.price,
           originalUnitPrice: pack.originalPrice,
-          quantity,
+          quantity: Math.min(50, Math.max(1, quantity)),
           image: product.image,
           customVisual: product.customVisual,
           customMixSummary,
@@ -340,7 +342,9 @@ export default function App() {
     setCartItems((prev) =>
       prev
         .map((item) =>
-          item.lineId === lineId ? { ...item, quantity: item.quantity + delta } : item
+          item.lineId === lineId
+            ? { ...item, quantity: Math.min(50, item.quantity + delta) }
+            : item
         )
         .filter((item) => item.quantity > 0)
     );
@@ -566,6 +570,7 @@ export default function App() {
       {/* Slide-Over Cart & Checkout Drawer */}
       <CartDrawer
         isOpen={cartOpen}
+        isAuthModalOpen={authModalOpen}
         items={cartItems}
         promoCode={promoCode}
         promoOffers={promoOffers}

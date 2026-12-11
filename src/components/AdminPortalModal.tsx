@@ -150,7 +150,9 @@ export function AdminPortalModal({
   useEffect(() => {
     if (!isOpen) return;
     const handleKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape' && !document.body.classList.contains('invoice-preview-open')) {
+        onClose();
+      }
     };
     window.addEventListener('keydown', handleKey);
     return () => window.removeEventListener('keydown', handleKey);
@@ -1025,6 +1027,7 @@ export function AdminPortalModal({
               <AdminItemsTab
                 products={catalogProducts}
                 itemSalesMap={itemSalesMap}
+                isVerifiedAdmin={isVerifiedAdmin}
                 onSaveProduct={onSaveCatalogProduct}
                 onDeleteOrResetProduct={onDeleteOrResetCatalogProduct}
               />
@@ -1034,6 +1037,7 @@ export function AdminPortalModal({
             {activeTab === 'promos' && (
               <AdminPromosTab
                 promos={promoOffers}
+                isVerifiedAdmin={isVerifiedAdmin}
                 onSavePromo={onSavePromoOffer}
                 onDeletePromo={onDeletePromoOffer}
               />
