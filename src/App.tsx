@@ -8,8 +8,11 @@ import { CraftAndMacrosSection } from './components/CraftAndMacrosSection';
 import { Footer } from './components/Footer';
 import { Header } from './components/Header';
 import { Hero } from './components/Hero';
+import { MobileBottomNav } from './components/MobileBottomNav';
+import { OfflineIndicator } from './components/OfflineIndicator';
 import { OrderTrackerModal } from './components/OrderTrackerModal';
 import { ProductDetailModal } from './components/ProductDetailModal';
+import { PWAInstallSection } from './components/PWAInstallSection';
 import { ReviewsAndNewsletter } from './components/ReviewsAndNewsletter';
 import { SNACKERGY_PRODUCTS, type PackOption, type Product } from './data/products';
 import {
@@ -43,6 +46,7 @@ export default function App() {
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
   const [cartOpen, setCartOpen] = useState(false);
   const [trackerOpen, setTrackerOpen] = useState(false);
+  const [installGuideOpen, setInstallGuideOpen] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
   // Firebase Authentication readiness & user state
@@ -273,12 +277,28 @@ export default function App() {
         />
 
         <ReviewsAndNewsletter onApplyWelcomePromo={handleApplyWelcomePromo} />
+
+        <PWAInstallSection
+          externalGuideOpen={installGuideOpen}
+          onCloseExternalGuide={() => setInstallGuideOpen(false)}
+        />
       </main>
 
       <Footer
         onOpenOrderTracker={() => setTrackerOpen(true)}
         onOpenCustomBox={() => setSelectedProduct(customMonthlyBoxProduct)}
+        onOpenInstallGuide={() => setInstallGuideOpen(true)}
       />
+
+      <MobileBottomNav
+        cartCount={totalBagCount}
+        onShop={scrollToShop}
+        onBuildBox={() => setSelectedProduct(customMonthlyBoxProduct)}
+        onOrders={() => setTrackerOpen(true)}
+        onOpenBag={() => setCartOpen(true)}
+      />
+
+      <OfflineIndicator />
 
       {/* Interactive Product Detail & 12-Bar Box Builder Modal */}
       <ProductDetailModal
@@ -326,7 +346,7 @@ export default function App() {
         <div
           role="status"
           aria-live="polite"
-          className="fixed bottom-5 right-5 z-50 flex items-center gap-2.5 px-4 py-3 rounded-xl bg-[#151B19] text-[#FAF9F6] text-xs sm:text-sm font-medium shadow-xl border border-white/10"
+          className="fixed bottom-18 md:bottom-5 right-4 md:right-5 z-50 flex items-center gap-2.5 px-4 py-3 rounded-xl bg-[#151B19] text-[#FAF9F6] text-xs sm:text-sm font-medium shadow-xl border border-white/10"
         >
           <Check className="w-4 h-4 text-[#7FE0D4] shrink-0" aria-hidden="true" />
           <span>{toastMessage}</span>

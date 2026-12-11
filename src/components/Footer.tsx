@@ -1,11 +1,16 @@
 interface FooterProps {
   onOpenOrderTracker: () => void;
   onOpenCustomBox: () => void;
+  onOpenInstallGuide: () => void;
 }
 
-export function Footer({ onOpenOrderTracker, onOpenCustomBox }: FooterProps) {
+export function Footer({
+  onOpenOrderTracker,
+  onOpenCustomBox,
+  onOpenInstallGuide,
+}: FooterProps) {
   return (
-    <footer id="contact" className="bg-[#FAF9F6] pt-14 pb-10">
+    <footer id="contact" className="bg-[#FAF9F6] pt-14 pb-24 md:pb-10">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
         <div className="grid grid-cols-1 md:grid-cols-12 gap-10 pb-12 border-b border-[#171918]/10">
           <div className="md:col-span-5">
@@ -78,6 +83,15 @@ export function Footer({ onOpenOrderTracker, onOpenCustomBox }: FooterProps) {
                 <a href="#reviews" className="hover:text-[#171918] transition-colors">
                   Customer Reviews
                 </a>
+              </li>
+              <li>
+                <button
+                  type="button"
+                  onClick={onOpenInstallGuide}
+                  className="hover:text-[#171918] transition-colors cursor-pointer text-left text-[#007A6E] font-medium"
+                >
+                  Install Mobile App
+                </button>
               </li>
             </ul>
           </div>
