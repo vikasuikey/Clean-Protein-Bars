@@ -1,0 +1,156 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && (
+        request.auth.token.email_verified == true ||
+        (request.auth.token.phone_number is string && request.auth.token.phone_number.size() >= 8)
+      );
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidOrderId(id) {
+      return id is string && id.size() >= 8 && id.size() <= 20 && id.matches('^SNK-[0-9]{4,8}$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // Validation Blueprint: UserProfile
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'authProvider', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'email', 'phone', 'authProvider', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid == userId && data.uid == request.auth.uid && isValidId(data.uid)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && (!('email' in data) || (data.email is string && data.email.size() <= 200))
+        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 20))
+        && data.authProvider is string && data.authProvider in ['google', 'phone']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: Shipping Map
+    function isValidShipping(shipping) {
+      return shipping is map
+        && shipping.keys().hasAll(['fullName', 'phone', 'address', 'city', 'pinCode'])
+        && shipping.keys().hasOnly(['fullName', 'phone', 'address', 'city', 'pinCode'])
+        && shipping.fullName is string && shipping.fullName.size() >= 1 && shipping.fullName.size() <= 120
+        && shipping.phone is string && shipping.phone.size() >= 10 && shipping.phone.size() <= 20
+        && shipping.address is string && shipping.address.size() >= 3 && shipping.address.size() <= 300
+        && shipping.city is string && shipping.city.size() >= 1 && shipping.city.size() <= 80
+        && shipping.pinCode is string && shipping.pinCode.size() == 6 && shipping.pinCode.matches('^[0-9]{6}$');
+    }
+
+    // Validation Blueprint: Compact Order Item Map (first-element type & key guard)
+    function isValidOrderItem(item) {
+      return item is map
+        && item.keys().hasAll(['lineId', 'productId', 'name', 'shortName', 'packId', 'packLabel', 'unitPrice', 'originalUnitPrice', 'quantity'])
+        && item.keys().hasOnly(['lineId', 'productId', 'name', 'shortName', 'packId', 'packLabel', 'unitPrice', 'originalUnitPrice', 'quantity', 'customMixSummary'])
+        && item.lineId is string && item.lineId.size() >= 1 && item.lineId.size() <= 240
+        && item.productId is string && item.productId.size() >= 1 && item.productId.size() <= 100
+        && item.name is string && item.name.size() >= 1 && item.name.size() <= 160
+        && item.shortName is string && item.shortName.size() >= 1 && item.shortName.size() <= 80
+        && item.packId is string && item.packId.size() >= 1 && item.packId.size() <= 60
+        && item.packLabel is string && item.packLabel.size() >= 1 && item.packLabel.size() <= 80
+        && item.unitPrice is number && item.unitPrice >= 0 && item.unitPrice <= 100000
+        && item.originalUnitPrice is number && item.originalUnitPrice >= 0 && item.originalUnitPrice <= 100000
+        && item.quantity is int && item.quantity >= 1 && item.quantity <= 50
+        && (!('customMixSummary' in item) || (item.customMixSummary is string && item.customMixSummary.size() <= 200));
+    }
+
+    // Validation Blueprint: Order
+    function isValidOrder(data, orderId) {
+      return data.keys().hasAll([
+          'orderId', 'userId', 'customerPhone', 'status', 'paymentMethod',
+          'items', 'subtotal', 'discount', 'promoCode', 'shippingFee',
+          'total', 'shipping', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'orderId', 'userId', 'customerEmail', 'customerPhone', 'status', 'paymentMethod',
+          'items', 'subtotal', 'discount', 'promoCode', 'shippingFee',
+          'total', 'shipping', 'createdAt'
+        ])
+        && data.orderId is string && data.orderId == orderId && isValidOrderId(data.orderId)
+        && data.userId is string && data.userId == request.auth.uid && isValidId(data.userId)
+        && (!('customerEmail' in data) || (data.customerEmail is string && data.customerEmail.size() <= 200))
+        && data.customerPhone is string && data.customerPhone.size() >= 10 && data.customerPhone.size() <= 20
+        && data.status is string && data.status == 'Confirmed — Preparing Shipment'
+        && data.paymentMethod is string && data.paymentMethod in ['upi-card', 'cod']
+        && data.items is list && data.items.size() >= 1 && data.items.size() <= 20
+        && isValidOrderItem(data.items[0])
+        && data.subtotal is number && data.subtotal >= 0 && data.subtotal <= 500000
+        && data.discount is number && data.discount >= 0 && data.discount <= 500000
+        && data.promoCode is string && data.promoCode.size() <= 24
+        && data.shippingFee is number && data.shippingFee >= 0 && data.shippingFee <= 2000
+        && data.total is number && data.total >= 0 && data.total <= 500000
+        && isValidShipping(data.shipping)
+        && data.createdAt is timestamp;
+    }
+
+    // Private Customer Profiles (PII strictly owner-only; list denied)
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && isOwner(userId);
+      allow list: if false;
+
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'phone', 'authProvider', 'updatedAt']);
+
+      allow delete: if false;
+    }
+
+    // Customer Orders (Strictly owner-scoped get/list; immutable after creation)
+    match /orders/{orderId} {
+      allow get: if isSignedIn()
+        && isValidOrderId(orderId)
+        && existing().userId == request.auth.uid;
+
+      allow list: if isSignedIn()
+        && existing().userId == request.auth.uid;
+
+      allow create: if isVerifiedUser()
+        && isValidOrderId(orderId)
+        && isValidOrder(incoming(), orderId)
+        && incoming().createdAt == request.time;
+
+      allow update: if false;
+      allow delete: if false;
+    }
+  }
+}

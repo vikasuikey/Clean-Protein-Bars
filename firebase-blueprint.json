@@ -1,0 +1,151 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private customer profile storing verified sign-in identity for Snackergy checkout.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth user ID matching the document ID."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Customer display name."
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "Verified Gmail/Google email address if signed in with Google."
+        },
+        "phone": {
+          "type": "string",
+          "maxLength": 20,
+          "description": "Verified phone number in E.164 or 10-digit Indian format."
+        },
+        "authProvider": {
+          "type": "string",
+          "enum": ["google", "phone"],
+          "description": "Primary authentication provider used at checkout."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the profile was last updated."
+        }
+      },
+      "required": ["uid", "displayName", "authProvider", "createdAt", "updatedAt"]
+    },
+    "Order": {
+      "title": "Order",
+      "description": "Verified customer order placed through Snackergy checkout.",
+      "type": "object",
+      "properties": {
+        "orderId": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 20,
+          "pattern": "^SNK-[0-9]{4,8}$",
+          "description": "Human-readable order identifier matching the document ID."
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner UID from Firebase Auth."
+        },
+        "customerEmail": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "Optional customer email captured from Google sign-in."
+        },
+        "customerPhone": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 20,
+          "description": "Customer delivery phone number."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Confirmed — Preparing Shipment"],
+          "description": "Initial order lifecycle status."
+        },
+        "paymentMethod": {
+          "type": "string",
+          "enum": ["upi-card", "cod"],
+          "description": "Chosen checkout payment method."
+        },
+        "items": {
+          "type": "array",
+          "description": "Bounded list of purchased bar line items (1 to 20 items)."
+        },
+        "subtotal": {
+          "type": "number",
+          "description": "Subtotal in INR before discount and shipping."
+        },
+        "discount": {
+          "type": "number",
+          "description": "Promo code discount in INR."
+        },
+        "promoCode": {
+          "type": "string",
+          "maxLength": 24,
+          "description": "Applied promo code or empty string."
+        },
+        "shippingFee": {
+          "type": "number",
+          "description": "Shipping fee in INR."
+        },
+        "total": {
+          "type": "number",
+          "description": "Final total payable in INR."
+        },
+        "shipping": {
+          "type": "object",
+          "description": "Validated Indian delivery address details."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of order creation."
+        }
+      },
+      "required": [
+        "orderId",
+        "userId",
+        "customerPhone",
+        "status",
+        "paymentMethod",
+        "items",
+        "subtotal",
+        "discount",
+        "promoCode",
+        "shippingFee",
+        "total",
+        "shipping",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private customer profile documents keyed by Firebase Auth UID. Strictly restricted to owner read/write."
+    },
+    "/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/Order" },
+      "description": "Customer order documents keyed by SNK-XXXX order ID. Strictly scoped to authenticated order owner."
+    }
+  }
+}

@@ -1,0 +1,349 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
+import { Check } from 'lucide-react';
+import { CatalogSection } from './components/CatalogSection';
+import { CartDrawer } from './components/CartDrawer';
+import { CheckoutAuthModal } from './components/CheckoutAuthModal';
+import { CraftAndMacrosSection } from './components/CraftAndMacrosSection';
+import { Footer } from './components/Footer';
+import { Header } from './components/Header';
+import { Hero } from './components/Hero';
+import { OrderTrackerModal } from './components/OrderTrackerModal';
+import { ProductDetailModal } from './components/ProductDetailModal';
+import { ReviewsAndNewsletter } from './components/ReviewsAndNewsletter';
+import { SNACKERGY_PRODUCTS, type PackOption, type Product } from './data/products';
+import {
+  auth,
+  fetchUserOrders,
+  saveOrderToFirestore,
+  syncUserProfile,
+} from './lib/firebase';
+import type { CartItem, OrderRecord } from './types/cart';
+
+const CART_STORAGE_KEY = 'snackergy_cart_v1';
+const ORDERS_STORAGE_KEY = 'snackergy_orders_v1';
+
+function readStorage<T>(key: string, fallback: T): T {
+  try {
+    const raw = window.localStorage.getItem(key);
+    return raw ? (JSON.parse(raw) as T) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+export default function App() {
+  const [cartItems, setCartItems] = useState<CartItem[]>(() =>
+    readStorage<CartItem[]>(CART_STORAGE_KEY, [])
+  );
+  const [orders, setOrders] = useState<OrderRecord[]>(() =>
+    readStorage<OrderRecord[]>(ORDERS_STORAGE_KEY, [])
+  );
+  const [promoCode, setPromoCode] = useState<string | null>(null);
+  const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
+  const [cartOpen, setCartOpen] = useState(false);
+  const [trackerOpen, setTrackerOpen] = useState(false);
+  const [toastMessage, setToastMessage] = useState<string | null>(null);
+
+  // Firebase Authentication readiness & user state
+  const [authReady, setAuthReady] = useState(false);
+  const [user, setUser] = useState<User | null>(null);
+
+  // Instant checkout login modal state
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [pendingCheckoutSummary, setPendingCheckoutSummary] = useState({
+    total: 0,
+    itemCount: 0,
+  });
+  const [autoAdvanceCheckout, setAutoAdvanceCheckout] = useState(false);
+
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, (firebaseUser) => {
+      setUser(firebaseUser);
+      setAuthReady(true);
+    });
+    return unsubscribe;
+  }, []);
+
+  // Load persisted Firestore orders once authenticated
+  const userId = user?.uid;
+  useEffect(() => {
+    if (!authReady || !userId) return;
+    let cancelled = false;
+
+    const loadOrders = async () => {
+      try {
+        const cloudOrders = await fetchUserOrders(userId);
+        if (cancelled) return;
+        setOrders((localOrders) => {
+          const seen = new Set(cloudOrders.map((o) => o.orderId));
+          const merged = [
+            ...cloudOrders,
+            ...localOrders.filter((o) => !seen.has(o.orderId)),
+          ];
+          return merged.sort(
+            (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+          );
+        });
+      } catch {
+        // Structured Firestore error already logged by handleFirestoreError
+      }
+    };
+
+    void loadOrders();
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, userId]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(CART_STORAGE_KEY, JSON.stringify(cartItems));
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [cartItems]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(ORDERS_STORAGE_KEY, JSON.stringify(orders));
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [orders]);
+
+  useEffect(() => {
+    if (!toastMessage) return;
+    const timer = window.setTimeout(() => setToastMessage(null), 2600);
+    return () => window.clearTimeout(timer);
+  }, [toastMessage]);
+
+  const singleBarFlavors = useMemo(
+    () =>
+      SNACKERGY_PRODUCTS.filter(
+        (p) => p.category === 'protein-bars' || p.category === 'energy-bars'
+      ),
+    []
+  );
+
+  const customMonthlyBoxProduct = useMemo(
+    () => SNACKERGY_PRODUCTS.find((p) => p.isCustomizableBox) ?? SNACKERGY_PRODUCTS[0],
+    []
+  );
+
+  const totalBagCount = useMemo(
+    () => cartItems.reduce((sum, item) => sum + item.quantity, 0),
+    [cartItems]
+  );
+
+  const handleAddToCart = ({
+    product,
+    pack,
+    quantity,
+    customMixSummary,
+  }: {
+    product: Product;
+    pack: PackOption;
+    quantity: number;
+    customMixSummary?: string;
+  }) => {
+    const lineId = `${product.id}__${pack.id}__${customMixSummary ?? 'std'}`;
+
+    setCartItems((prev) => {
+      const existing = prev.find((item) => item.lineId === lineId);
+      if (existing) {
+        return prev.map((item) =>
+          item.lineId === lineId ? { ...item, quantity: item.quantity + quantity } : item
+        );
+      }
+      return [
+        ...prev,
+        {
+          lineId,
+          productId: product.id,
+          name: product.name,
+          shortName: product.shortName,
+          packId: pack.id,
+          packLabel: pack.label,
+          unitPrice: pack.price,
+          originalUnitPrice: pack.originalPrice,
+          quantity,
+          image: product.image,
+          customVisual: product.customVisual,
+          customMixSummary,
+        },
+      ];
+    });
+
+    setToastMessage(`Added ${product.shortName} (${pack.label}) to bag`);
+  };
+
+  const handleQuickAdd = (product: Product) => {
+    handleAddToCart({
+      product,
+      pack: product.packOptions[0],
+      quantity: 1,
+    });
+  };
+
+  const handleUpdateQuantity = (lineId: string, delta: number) => {
+    setCartItems((prev) =>
+      prev
+        .map((item) =>
+          item.lineId === lineId ? { ...item, quantity: item.quantity + delta } : item
+        )
+        .filter((item) => item.quantity > 0)
+    );
+  };
+
+  const handleRemoveItem = (lineId: string) => {
+    setCartItems((prev) => prev.filter((item) => item.lineId !== lineId));
+  };
+
+  const handleRequestCheckoutAuth = (orderTotal: number, itemCount: number) => {
+    setPendingCheckoutSummary({ total: orderTotal, itemCount });
+    setAuthModalOpen(true);
+  };
+
+  const handleAuthSuccess = (signedInUser: User) => {
+    setUser(signedInUser);
+    setAuthModalOpen(false);
+    setAutoAdvanceCheckout(true);
+    setToastMessage(
+      `Signed in as ${signedInUser.email || signedInUser.phoneNumber || 'Customer'}`
+    );
+  };
+
+  const handleAutoAdvanceConsumed = useCallback(() => {
+    setAutoAdvanceCheckout(false);
+  }, []);
+
+  const handleSignOut = async () => {
+    try {
+      await signOut(auth);
+      setToastMessage('Signed out');
+    } catch {
+      // ignore sign-out errors
+    }
+  };
+
+  const handlePlaceOrder = async (newOrder: OrderRecord) => {
+    if (user) {
+      await syncUserProfile(user).catch(() => undefined);
+      await saveOrderToFirestore(newOrder, user);
+    }
+    setOrders((prev) => [newOrder, ...prev]);
+    setCartItems([]);
+    setPromoCode(null);
+  };
+
+  const handleApplyWelcomePromo = (code: string) => {
+    setPromoCode(code);
+    setCartOpen(true);
+    setToastMessage(`Promo code ${code} applied to your bag`);
+  };
+
+  const scrollToShop = () => {
+    document.getElementById('shop')?.scrollIntoView({ behavior: 'smooth' });
+  };
+
+  return (
+    <div className="min-h-screen flex flex-col bg-[#FAF9F6] text-[#171918]">
+      <Header
+        cartCount={totalBagCount}
+        onOpenCart={() => setCartOpen(true)}
+        onOpenOrderTracker={() => setTrackerOpen(true)}
+      />
+
+      <main className="flex-1">
+        <Hero
+          onShopNow={scrollToShop}
+          onExploreCustomBox={() => setSelectedProduct(customMonthlyBoxProduct)}
+        />
+
+        <CatalogSection
+          products={SNACKERGY_PRODUCTS}
+          onSelectProduct={setSelectedProduct}
+          onQuickAdd={handleQuickAdd}
+        />
+
+        <CraftAndMacrosSection
+          barProducts={singleBarFlavors}
+          onSelectProduct={setSelectedProduct}
+        />
+
+        <ReviewsAndNewsletter onApplyWelcomePromo={handleApplyWelcomePromo} />
+      </main>
+
+      <Footer
+        onOpenOrderTracker={() => setTrackerOpen(true)}
+        onOpenCustomBox={() => setSelectedProduct(customMonthlyBoxProduct)}
+      />
+
+      {/* Interactive Product Detail & 12-Bar Box Builder Modal */}
+      <ProductDetailModal
+        product={selectedProduct}
+        flavorOptions={singleBarFlavors}
+        onClose={() => setSelectedProduct(null)}
+        onAddToCart={handleAddToCart}
+      />
+
+      {/* Slide-Over Cart & Checkout Drawer */}
+      <CartDrawer
+        isOpen={cartOpen}
+        items={cartItems}
+        promoCode={promoCode}
+        user={user}
+        autoAdvanceCheckout={autoAdvanceCheckout}
+        onAutoAdvanceConsumed={handleAutoAdvanceConsumed}
+        onRequestCheckoutAuth={handleRequestCheckoutAuth}
+        onSignOut={handleSignOut}
+        onClose={() => setCartOpen(false)}
+        onUpdateQuantity={handleUpdateQuantity}
+        onRemoveItem={handleRemoveItem}
+        onApplyPromo={setPromoCode}
+        onPlaceOrder={handlePlaceOrder}
+      />
+
+      {/* Instant Checkout Login Modal (Google Gmail + Phone OTP) */}
+      <CheckoutAuthModal
+        isOpen={authModalOpen}
+        orderTotal={pendingCheckoutSummary.total}
+        itemCount={pendingCheckoutSummary.itemCount}
+        onClose={() => setAuthModalOpen(false)}
+        onAuthSuccess={handleAuthSuccess}
+      />
+
+      {/* Order Tracking Modal */}
+      <OrderTrackerModal
+        isOpen={trackerOpen}
+        orders={orders}
+        onClose={() => setTrackerOpen(false)}
+      />
+
+      {/* Subtle Feedback Toast */}
+      {toastMessage && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-5 right-5 z-50 flex items-center gap-2.5 px-4 py-3 rounded-xl bg-[#151B19] text-[#FAF9F6] text-xs sm:text-sm font-medium shadow-xl border border-white/10"
+        >
+          <Check className="w-4 h-4 text-[#7FE0D4] shrink-0" aria-hidden="true" />
+          <span>{toastMessage}</span>
+          {!cartOpen && (
+            <button
+              type="button"
+              onClick={() => {
+                setToastMessage(null);
+                setCartOpen(true);
+              }}
+              className="ml-2 text-[#7FE0D4] hover:underline font-semibold whitespace-nowrap cursor-pointer"
+            >
+              View Bag
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
