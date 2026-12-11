@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
-import { signInWithPopup, type User } from 'firebase/auth';
+import { signInWithPopup, signInWithRedirect, type User } from 'firebase/auth';
 import {
   Check,
   KeyRound,
@@ -36,6 +36,7 @@ import { AdminItemsTab, AdminPromosTab } from './AdminCatalogAndPromoTabs';
 interface AdminPortalModalProps {
   isOpen: boolean;
   user: User | null;
+  localOrders: OrderRecord[];
   catalogProducts: Product[];
   promoOffers: PromoOffer[];
   onSaveCatalogProduct: (product: Product) => Promise<void>;
@@ -46,6 +47,9 @@ interface AdminPortalModalProps {
   onOpenInvoice: (order: OrderRecord) => void;
   onOrderStatusChanged?: (orderId: string, status: OrderStatus) => void;
 }
+
+const ADMIN_UNLOCKED_STORAGE_KEY = 'snackergy_admin_pin_unlocked';
+export const ADMIN_REOPEN_STORAGE_KEY = 'snackergy_admin_reopen';
 
 type AdminTab = 'orders' | 'customers' | 'items' | 'promos';
 
@@ -74,6 +78,7 @@ function formatDateTime(iso?: string): string {
 export function AdminPortalModal({
   isOpen,
   user,
+  localOrders,
   catalogProducts,
   promoOffers,
   onSaveCatalogProduct,
@@ -87,8 +92,15 @@ export function AdminPortalModal({
   const [pinInput, setPinInput] = useState('');
   const [pinError, setPinError] = useState<string | null>(null);
   const [verifyingPin, setVerifyingPin] = useState(false);
-  const [pinVerified, setPinVerified] = useState(false);
+  const [pinVerified, setPinVerified] = useState(() => {
+    try {
+      return window.sessionStorage.getItem(ADMIN_UNLOCKED_STORAGE_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
   const [signingInAdmin, setSigningInAdmin] = useState(false);
+  const [cloudAuthError, setCloudAuthError] = useState<string | null>(null);
 
   const [activeTab, setActiveTab] = useState<AdminTab>('orders');
   const [orders, setOrders] = useState<OrderRecord[]>([]);
@@ -149,10 +161,16 @@ export function AdminPortalModal({
   }, [isOpen]);
 
   useEffect(() => {
-    if (isOpen && pinVerified && isVerifiedAdmin) {
+    if (!isOpen || !pinVerified) return;
+    if (isVerifiedAdmin) {
+      setCloudAuthError(null);
       void loadAdminData();
+    } else {
+      setOrders(localOrders);
+      setCustomers([]);
+      setDataError(null);
     }
-  }, [isOpen, pinVerified, isVerifiedAdmin, loadAdminData]);
+  }, [isOpen, pinVerified, isVerifiedAdmin, loadAdminData, localOrders]);
 
   // Derived KPIs & item analytics
   const metrics = useMemo(() => {
@@ -252,7 +270,7 @@ export function AdminPortalModal({
 
   if (!isOpen) return null;
 
-  const verifyEnteredPin = async (enteredPin: string, activeUser: User | null) => {
+  const verifyEnteredPin = async (enteredPin: string) => {
     setPinError(null);
     const cleaned = enteredPin.replace(/\D/g, '');
     if (cleaned.length !== 4) {
@@ -262,24 +280,29 @@ export function AdminPortalModal({
 
     setVerifyingPin(true);
     try {
-      const enteredHash = await hashAdminPin(cleaned);
-      let expectedHash = await hashAdminPin(DEFAULT_ADMIN_PIN);
+      const [enteredHash, defaultHash, storedHash] = await Promise.all([
+        hashAdminPin(cleaned),
+        hashAdminPin(DEFAULT_ADMIN_PIN),
+        fetchAdminSecurityPinHash().catch(() => null),
+      ]);
 
-      if (isAdminUser(activeUser)) {
-        const storedHash = await fetchAdminSecurityPinHash().catch(() => null);
-        if (storedHash) {
-          expectedHash = storedHash;
-        }
-      }
-
+      const expectedHash = storedHash ?? defaultHash;
       if (enteredHash !== expectedHash) {
         setPinError('Incorrect admin PIN. Please try again.');
         setPinInput('');
         return;
       }
 
+      try {
+        window.sessionStorage.setItem(ADMIN_UNLOCKED_STORAGE_KEY, '1');
+      } catch {
+        // ignore storage restrictions
+      }
       setPinVerified(true);
       setPinInput('');
+      setCloudAuthError(null);
+    } catch {
+      setPinError('Could not verify PIN right now. Please retry.');
     } finally {
       setVerifyingPin(false);
     }
@@ -287,38 +310,55 @@ export function AdminPortalModal({
 
   const handlePinSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    await verifyEnteredPin(pinInput, user);
+    await verifyEnteredPin(pinInput);
   };
 
   const handleAdminGoogleSignIn = async () => {
-    setPinError(null);
+    setCloudAuthError(null);
     setSigningInAdmin(true);
     try {
       const res = await signInWithPopup(auth, googleProvider);
       if (!isAdminUser(res.user)) {
-        setPinError(
-          `Signed in as ${res.user.email ?? 'non-admin'}. Please sign in with the store owner account (${ADMIN_EMAIL}).`
+        setCloudAuthError(
+          `Signed in as ${res.user.email ?? 'another account'}. Switch to the store owner account (${ADMIN_EMAIL}) to sync live cloud data.`
         );
+      }
+    } catch (error) {
+      const code = (error as { code?: string })?.code ?? '';
+      if (
+        code === 'auth/popup-blocked' ||
+        code === 'auth/operation-not-supported-in-this-environment'
+      ) {
+        try {
+          window.sessionStorage.setItem(ADMIN_UNLOCKED_STORAGE_KEY, '1');
+          window.sessionStorage.setItem(ADMIN_REOPEN_STORAGE_KEY, '1');
+        } catch {
+          // ignore storage restrictions
+        }
+        await signInWithRedirect(auth, googleProvider);
         return;
       }
-      // If a custom PIN is stored in Firestore, require confirming it before unlocking
-      const storedHash = await fetchAdminSecurityPinHash().catch(() => null);
-      if (storedHash && pinVerified) {
-        const defaultHash = await hashAdminPin(DEFAULT_ADMIN_PIN);
-        if (storedHash !== defaultHash) {
-          setPinVerified(false);
-          setPinInput('');
-          setPinError('Admin account verified. Enter your custom 4-digit admin PIN to unlock.');
-        }
+      if (code === 'auth/unauthorized-domain') {
+        setCloudAuthError(
+          `Add "${window.location.hostname}" under Firebase Console → Authentication → Settings → Authorized domains.`
+        );
+      } else if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        setCloudAuthError('Google sign-in window was closed. Click again to connect.');
+      } else {
+        setCloudAuthError(
+          `Could not connect store owner account (${code || 'auth error'}). Please try again.`
+        );
       }
-    } catch {
-      setPinError('Google sign-in was cancelled or blocked. Please try again.');
     } finally {
       setSigningInAdmin(false);
     }
   };
 
   const handleStatusUpdate = async (orderId: string, nextStatus: OrderStatus) => {
+    if (!isVerifiedAdmin) {
+      setCloudAuthError(`Connect store owner Gmail (${ADMIN_EMAIL}) above to update order statuses.`);
+      return;
+    }
     setUpdatingOrderId(orderId);
     try {
       await updateOrderStatusAdmin(orderId, nextStatus);
@@ -336,6 +376,10 @@ export function AdminPortalModal({
   const handleSaveNewPin = async (e: FormEvent) => {
     e.preventDefault();
     setPinSavedMessage(null);
+    if (!isVerifiedAdmin) {
+      setPinSavedMessage(`Connect store owner Gmail (${ADMIN_EMAIL}) first to change the cloud PIN.`);
+      return;
+    }
     const cleanedNew = newPin.replace(/\D/g, '');
     const cleanedConfirm = confirmPin.replace(/\D/g, '');
 
@@ -354,7 +398,7 @@ export function AdminPortalModal({
       await saveAdminSecurityPinHash(digest);
       setNewPin('');
       setConfirmPin('');
-      setPinSavedMessage('Admin PIN updated and saved securely.');
+      setPinSavedMessage('Admin PIN updated across all devices.');
       window.setTimeout(() => {
         setChangePinOpen(false);
         setPinSavedMessage(null);
@@ -367,13 +411,19 @@ export function AdminPortalModal({
   };
 
   const handleLock = () => {
+    try {
+      window.sessionStorage.removeItem(ADMIN_UNLOCKED_STORAGE_KEY);
+      window.sessionStorage.removeItem(ADMIN_REOPEN_STORAGE_KEY);
+    } catch {
+      // ignore storage restrictions
+    }
     setPinVerified(false);
     setPinInput('');
     setPinError(null);
     setChangePinOpen(false);
   };
 
-  const isFullyUnlocked = pinVerified && isVerifiedAdmin;
+  const isFullyUnlocked = pinVerified;
 
   return (
     <div
@@ -412,87 +462,71 @@ export function AdminPortalModal({
           </div>
 
           <div className="p-6 space-y-5">
-            {!pinVerified ? (
-              <form onSubmit={handlePinSubmit} className="space-y-4">
-                <div>
-                  <label
-                    htmlFor="admin-pin-input"
-                    className="block text-xs font-semibold text-[#171918] mb-1.5"
-                  >
-                    Enter 4-Digit Admin PIN
-                  </label>
-                  <input
-                    id="admin-pin-input"
-                    type="password"
-                    inputMode="numeric"
-                    autoComplete="off"
-                    maxLength={4}
-                    autoFocus
-                    value={pinInput}
-                    onChange={(e) => {
-                      setPinError(null);
-                      setPinInput(e.target.value.replace(/\D/g, '').slice(0, 4));
-                    }}
-                    placeholder="••••"
-                    className="w-full px-4 py-3 text-center text-xl font-mono tracking-[0.6em] bg-white border border-[#171918]/18 rounded-xl text-[#171918] focus:outline-none focus:border-[#007A6E]"
-                  />
-                </div>
-
-                {/* Tactile quick PIN pad for mobile/desktop */}
-                <div className="grid grid-cols-3 gap-2">
-                  {['1', '2', '3', '4', '5', '6', '7', '8', '9', 'Clear', '0', '⌫'].map((key) => (
-                    <button
-                      key={key}
-                      type="button"
-                      onClick={() => {
-                        setPinError(null);
-                        if (key === 'Clear') {
-                          setPinInput('');
-                        } else if (key === '⌫') {
-                          setPinInput((prev) => prev.slice(0, -1));
-                        } else {
-                          setPinInput((prev) => (prev.length < 4 ? prev + key : prev));
-                        }
-                      }}
-                      className="h-10 rounded-lg bg-white border border-[#171918]/12 text-sm font-mono font-semibold text-[#171918] hover:bg-[#EFECE5] active:scale-[0.98] transition-all cursor-pointer"
-                    >
-                      {key}
-                    </button>
-                  ))}
-                </div>
-
-                <button
-                  type="submit"
-                  disabled={verifyingPin || pinInput.length !== 4}
-                  className="w-full h-11 rounded-xl bg-[#007A6E] text-white text-sm font-semibold hover:bg-[#00635A] disabled:bg-[#9CA3AF] transition-colors cursor-pointer disabled:cursor-not-allowed"
+            <form onSubmit={handlePinSubmit} className="space-y-4">
+              <div>
+                <label
+                  htmlFor="admin-pin-input"
+                  className="block text-xs font-semibold text-[#171918] mb-1.5"
                 >
-                  {verifyingPin ? 'Checking PIN...' : 'Unlock Admin Console'}
-                </button>
-              </form>
-            ) : (
-              /* PIN accepted, now confirm verified owner Google account for Firestore RBAC */
-              <div className="space-y-4">
-                <div className="p-3.5 rounded-xl bg-[#007A6E]/8 border border-[#007A6E]/20 text-xs text-[#00635A] flex items-start gap-2.5">
-                  <ShieldCheck className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
-                  <p className="leading-relaxed">
-                    PIN verified. Sign in with your store owner Gmail account (
-                    <strong className="font-mono">{ADMIN_EMAIL}</strong>) to load live orders and
-                    customer records securely.
-                  </p>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    void handleAdminGoogleSignIn();
+                  Enter 4-Digit Admin PIN
+                </label>
+                <input
+                  id="admin-pin-input"
+                  type="password"
+                  inputMode="numeric"
+                  autoComplete="off"
+                  maxLength={4}
+                  autoFocus
+                  value={pinInput}
+                  onChange={(e) => {
+                    setPinError(null);
+                    const next = e.target.value.replace(/\D/g, '').slice(0, 4);
+                    setPinInput(next);
+                    if (next.length === 4 && !verifyingPin) {
+                      void verifyEnteredPin(next);
+                    }
                   }}
-                  disabled={signingInAdmin}
-                  className="w-full h-11 px-4 rounded-xl bg-[#171918] text-white text-sm font-semibold hover:bg-[#007A6E] transition-colors cursor-pointer disabled:opacity-60"
-                >
-                  {signingInAdmin ? 'Verifying Google Account...' : 'Sign in with Admin Google Account'}
-                </button>
+                  placeholder="••••"
+                  className="w-full px-4 py-3 text-center text-xl font-mono tracking-[0.6em] bg-white border border-[#171918]/18 rounded-xl text-[#171918] focus:outline-none focus:border-[#007A6E]"
+                />
               </div>
-            )}
+
+              {/* Tactile quick PIN pad for mobile/desktop */}
+              <div className="grid grid-cols-3 gap-2">
+                {['1', '2', '3', '4', '5', '6', '7', '8', '9', 'Clear', '0', '⌫'].map((key) => (
+                  <button
+                    key={key}
+                    type="button"
+                    disabled={verifyingPin}
+                    onClick={() => {
+                      setPinError(null);
+                      if (key === 'Clear') {
+                        setPinInput('');
+                      } else if (key === '⌫') {
+                        setPinInput((prev) => prev.slice(0, -1));
+                      } else {
+                        const next = pinInput.length < 4 ? pinInput + key : pinInput;
+                        setPinInput(next);
+                        if (next.length === 4) {
+                          void verifyEnteredPin(next);
+                        }
+                      }
+                    }}
+                    className="h-10 rounded-lg bg-white border border-[#171918]/12 text-sm font-mono font-semibold text-[#171918] hover:bg-[#EFECE5] active:scale-[0.98] transition-all cursor-pointer disabled:opacity-50"
+                  >
+                    {key}
+                  </button>
+                ))}
+              </div>
+
+              <button
+                type="submit"
+                disabled={verifyingPin || pinInput.length !== 4}
+                className="w-full h-11 rounded-xl bg-[#007A6E] text-white text-sm font-semibold hover:bg-[#00635A] disabled:bg-[#9CA3AF] transition-colors cursor-pointer disabled:cursor-not-allowed"
+              >
+                {verifyingPin ? 'Verifying PIN...' : 'Unlock Admin Console'}
+              </button>
+            </form>
 
             {pinError && (
               <p className="text-xs text-[#991B1B] bg-[#FEF2F2] border border-[#FECACA] px-3.5 py-2.5 rounded-xl leading-relaxed">
@@ -518,23 +552,25 @@ export function AdminPortalModal({
                   Snackergy Store Admin
                 </h2>
                 <p className="text-[11px] text-[#FAF9F6]/65 truncate font-mono">
-                  {user?.email}
+                  {isVerifiedAdmin ? user?.email : 'Unlocked via Admin PIN'}
                 </p>
               </div>
             </div>
 
             <div className="flex items-center gap-2 flex-wrap">
-              <button
-                type="button"
-                onClick={() => {
-                  void loadAdminData();
-                }}
-                disabled={loadingData}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-xs font-medium transition-colors cursor-pointer disabled:opacity-50"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${loadingData ? 'animate-spin' : ''}`} aria-hidden="true" />
-                <span>Refresh</span>
-              </button>
+              {isVerifiedAdmin && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    void loadAdminData();
+                  }}
+                  disabled={loadingData}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-xs font-medium transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${loadingData ? 'animate-spin' : ''}`} aria-hidden="true" />
+                  <span>Refresh</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => {
@@ -564,6 +600,33 @@ export function AdminPortalModal({
               </button>
             </div>
           </div>
+
+          {/* Cloud Owner Sync Banner (shown on other desktops/browsers before Google owner sync) */}
+          {!isVerifiedAdmin && (
+            <div className="px-5 sm:px-6 py-3 bg-[#FFFBEB] border-b border-[#FDE68A] flex flex-wrap items-center justify-between gap-3 shrink-0 text-xs">
+              <div className="space-y-0.5 text-[#78350F] max-w-2xl">
+                <p className="font-semibold">
+                  PIN unlocked on this browser · Connect store owner Gmail to sync live cloud database
+                </p>
+                <p className="text-[11px] text-[#92400E]">
+                  Sign in once with <strong className="font-mono">{ADMIN_EMAIL}</strong> on this device to view all cloud orders/customers and save catalog or promo changes.
+                </p>
+                {cloudAuthError && (
+                  <p className="text-[11px] font-medium text-[#991B1B] pt-0.5">{cloudAuthError}</p>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  void handleAdminGoogleSignIn();
+                }}
+                disabled={signingInAdmin}
+                className="px-3.5 py-2 rounded-lg bg-[#007A6E] text-white text-xs font-semibold hover:bg-[#00635A] transition-colors whitespace-nowrap cursor-pointer disabled:opacity-60"
+              >
+                {signingInAdmin ? 'Connecting...' : 'Connect Cloud Sync (Google)'}
+              </button>
+            </div>
+          )}
 
           {/* Inline Change PIN Bar */}
           {changePinOpen && (

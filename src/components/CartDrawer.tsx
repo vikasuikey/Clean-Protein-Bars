@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import {
   FREE_SHIPPING_THRESHOLD,
+  NEW_CUSTOMER_PROMO_CODE,
   STANDARD_SHIPPING_FEE,
   formatINR,
   type PromoOffer,
@@ -27,6 +28,7 @@ interface CartDrawerProps {
   items: CartItem[];
   promoCode: string | null;
   promoOffers: PromoOffer[];
+  isNewCustomer: boolean;
   user: User | null;
   savedCustomerShipping: ShippingDetails | null;
   customerProfileLoading: boolean;
@@ -50,6 +52,7 @@ export function CartDrawer({
   items,
   promoCode,
   promoOffers,
+  isNewCustomer,
   user,
   savedCustomerShipping,
   customerProfileLoading,
@@ -541,7 +544,7 @@ export function CartDrawer({
                 </button>
                 {!user && (
                   <p className="text-[11px] text-center text-[#5C6360]">
-                    Sign in with Google (Gmail) or Phone OTP on the next step
+                    New customers automatically get 20% off ({NEW_CUSTOMER_PROMO_CODE}) after signing in
                   </p>
                 )}
               </div>
@@ -778,8 +781,12 @@ export function CartDrawer({
                   <span className="font-mono tabular-nums">{formatINR(subtotal)}</span>
                 </div>
                 {discount > 0 && (
-                  <div className="flex justify-between text-[#007A6E]">
-                    <span>Promo Savings</span>
+                  <div className="flex justify-between text-[#007A6E] font-medium">
+                    <span>
+                      {isNewCustomer && promoCode === NEW_CUSTOMER_PROMO_CODE
+                        ? `New Customer 20% Off (${promoCode})`
+                        : `Promo Savings (${promoCode})`}
+                    </span>
                     <span className="font-mono tabular-nums">−{formatINR(discount)}</span>
                   </div>
                 )}

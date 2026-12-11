@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
 import { Check } from 'lucide-react';
-import { AdminPortalModal } from './components/AdminPortalModal';
+import { ADMIN_REOPEN_STORAGE_KEY, AdminPortalModal } from './components/AdminPortalModal';
 import { CatalogSection } from './components/CatalogSection';
 import { CartDrawer } from './components/CartDrawer';
 import { CheckoutAuthModal } from './components/CheckoutAuthModal';
@@ -18,6 +18,7 @@ import { PWAInstallSection } from './components/PWAInstallSection';
 import { ReviewsAndNewsletter } from './components/ReviewsAndNewsletter';
 import {
   DEFAULT_PROMO_OFFERS,
+  NEW_CUSTOMER_PROMO_CODE,
   SNACKERGY_PRODUCTS,
   resolveProductImage,
   type PackOption,
@@ -78,6 +79,8 @@ export default function App() {
   const [user, setUser] = useState<User | null>(null);
   const [savedCustomerShipping, setSavedCustomerShipping] = useState<ShippingDetails | null>(null);
   const [customerProfileLoading, setCustomerProfileLoading] = useState(false);
+  const [isNewCustomer, setIsNewCustomer] = useState(false);
+  const [userDismissedAutoPromo, setUserDismissedAutoPromo] = useState(false);
 
   // Instant checkout login modal state
   const [authModalOpen, setAuthModalOpen] = useState(false);
@@ -93,6 +96,18 @@ export default function App() {
       setAuthReady(true);
     });
     return unsubscribe;
+  }, []);
+
+  // Reopen Admin Console automatically if returning from mobile/strict-browser Google redirect
+  useEffect(() => {
+    try {
+      if (window.sessionStorage.getItem(ADMIN_REOPEN_STORAGE_KEY) === '1') {
+        window.sessionStorage.removeItem(ADMIN_REOPEN_STORAGE_KEY);
+        setAdminOpen(true);
+      }
+    } catch {
+      // ignore storage errors
+    }
   }, []);
 
   // Load live catalog overrides & promo offers from Firestore for all shoppers
@@ -125,11 +140,15 @@ export default function App() {
     if (!user || !userId) {
       setSavedCustomerShipping(null);
       setCustomerProfileLoading(false);
+      setIsNewCustomer(false);
+      setUserDismissedAutoPromo(false);
+      setPromoCode((current) => (current === NEW_CUSTOMER_PROMO_CODE ? null : current));
       return;
     }
 
     let cancelled = false;
     setCustomerProfileLoading(true);
+    setUserDismissedAutoPromo(false);
 
     const loadCustomerData = async () => {
       try {
@@ -141,6 +160,9 @@ export default function App() {
 
         const cloudOrders =
           ordersRes.status === 'fulfilled' ? ordersRes.value : [];
+
+        const hasPriorOrders = cloudOrders.length > 0;
+        setIsNewCustomer(!hasPriorOrders);
 
         if (cloudOrders.length > 0) {
           setOrders((localOrders) => {
@@ -180,6 +202,25 @@ export default function App() {
       cancelled = true;
     };
   }, [authReady, user, userId]);
+
+  // Automatically apply 20% off (WELCOME20) for newly registered customers on their first order
+  useEffect(() => {
+    if (!user || customerProfileLoading || !isNewCustomer || userDismissedAutoPromo) return;
+    if (promoCode) return;
+    const welcomeOffer = promoOffers.find(
+      (p) => p.code.toUpperCase() === NEW_CUSTOMER_PROMO_CODE && p.active
+    );
+    if (welcomeOffer) {
+      setPromoCode(welcomeOffer.code);
+    }
+  }, [
+    user,
+    customerProfileLoading,
+    isNewCustomer,
+    userDismissedAutoPromo,
+    promoCode,
+    promoOffers,
+  ]);
 
   useEffect(() => {
     try {
@@ -329,8 +370,26 @@ export default function App() {
     }
     const saved = await saveCustomerShippingDetails(user, shippingDetails);
     setSavedCustomerShipping(saved);
-    setToastMessage('Customer details saved for faster checkout');
+
+    const welcomeOffer = promoOffers.find(
+      (p) => p.code.toUpperCase() === NEW_CUSTOMER_PROMO_CODE && p.active
+    );
+    if (isNewCustomer && welcomeOffer && !promoCode && !userDismissedAutoPromo) {
+      setPromoCode(welcomeOffer.code);
+      setToastMessage(`Registered! ${welcomeOffer.discountPercent}% off (${welcomeOffer.code}) applied`);
+    } else {
+      setToastMessage('Customer details saved for faster checkout');
+    }
     return saved;
+  };
+
+  const handleApplyPromoChange = (code: string | null) => {
+    if (code === null && promoCode === NEW_CUSTOMER_PROMO_CODE) {
+      setUserDismissedAutoPromo(true);
+    } else if (code !== null) {
+      setUserDismissedAutoPromo(false);
+    }
+    setPromoCode(code);
   };
 
   const handlePlaceOrder = async (newOrder: OrderRecord) => {
@@ -347,6 +406,7 @@ export default function App() {
       await saveOrderToFirestore(newOrder, user);
     }
     setOrders((prev) => [newOrder, ...prev]);
+    setIsNewCustomer(false);
     setCartItems([]);
     setPromoCode(null);
     setInvoiceOrder(newOrder);
@@ -487,6 +547,7 @@ export default function App() {
         items={cartItems}
         promoCode={promoCode}
         promoOffers={promoOffers}
+        isNewCustomer={isNewCustomer}
         user={user}
         savedCustomerShipping={savedCustomerShipping}
         customerProfileLoading={customerProfileLoading}
@@ -498,7 +559,7 @@ export default function App() {
         onClose={() => setCartOpen(false)}
         onUpdateQuantity={handleUpdateQuantity}
         onRemoveItem={handleRemoveItem}
-        onApplyPromo={setPromoCode}
+        onApplyPromo={handleApplyPromoChange}
         onPlaceOrder={handlePlaceOrder}
         onOpenInvoice={setInvoiceOrder}
       />
@@ -531,6 +592,7 @@ export default function App() {
       <AdminPortalModal
         isOpen={adminOpen}
         user={user}
+        localOrders={orders}
         catalogProducts={catalogProducts}
         promoOffers={promoOffers}
         onSaveCatalogProduct={handleSaveCatalogProduct}

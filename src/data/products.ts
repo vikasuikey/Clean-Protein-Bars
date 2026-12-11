@@ -454,7 +454,14 @@ export const VERIFIED_REVIEWS: ReviewItem[] = [
   },
 ];
 
+export const NEW_CUSTOMER_PROMO_CODE = 'WELCOME20';
+
 export const PROMO_CODES: Record<string, { discountPercent: number; minOrder: number; label: string }> = {
+  WELCOME20: {
+    discountPercent: 20,
+    minOrder: 0,
+    label: '20% off — New customer welcome offer',
+  },
   FIRST10: { discountPercent: 10, minOrder: 0, label: '10% welcome discount' },
   SNACK20: { discountPercent: 20, minOrder: 1499, label: '20% off orders above ₹1,499' },
 };
