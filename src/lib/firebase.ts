@@ -28,7 +28,15 @@ import {
   type ProductCategory,
   type PromoOffer,
 } from '../data/products';
-import type { OrderRecord, OrderStatus, ShippingDetails } from '../types/cart';
+import type {
+  OrderPaymentGateway,
+  OrderRecord,
+  OrderStatus,
+  PaymentGatewayConfig,
+  PaymentMode,
+  PaymentStatus,
+  ShippingDetails,
+} from '../types/cart';
 
 export const ADMIN_EMAIL = 'vikasuikey123@gmail.com';
 export const DEFAULT_ADMIN_PIN = '2026';
@@ -311,6 +319,31 @@ export async function saveOrderToFirestore(order: OrderRecord, user: User): Prom
   if (user.email) {
     payload.customerEmail = truncate(user.email, 200);
   }
+  if (order.paymentStatus === 'paid' || order.paymentStatus === 'cod_pending') {
+    payload.paymentStatus = order.paymentStatus;
+  }
+  if (
+    order.paymentGateway === 'sandbox' ||
+    order.paymentGateway === 'razorpay' ||
+    order.paymentGateway === 'cod'
+  ) {
+    payload.paymentGateway = order.paymentGateway;
+  }
+  if (order.paymentMode === 'test' || order.paymentMode === 'live') {
+    payload.paymentMode = order.paymentMode;
+  }
+  if (order.paymentTransactionId) {
+    const cleanTxnId = order.paymentTransactionId
+      .trim()
+      .replace(/[^a-zA-Z0-9_-]/g, '')
+      .slice(0, 64);
+    if (cleanTxnId.length >= 3) {
+      payload.paymentTransactionId = cleanTxnId;
+    }
+  }
+  if (order.paymentInstrument && order.paymentInstrument.trim()) {
+    payload.paymentInstrument = truncate(order.paymentInstrument, 80);
+  }
 
   try {
     await setDoc(ref, payload);
@@ -335,6 +368,20 @@ function mapOrderDocument(docId: string, data: Record<string, unknown>): OrderRe
         : new Date().toISOString();
 
   const rawShipping = (data.shipping ?? {}) as Record<string, unknown>;
+  const paymentStatus: PaymentStatus | undefined =
+    data.paymentStatus === 'paid' || data.paymentStatus === 'cod_pending'
+      ? data.paymentStatus
+      : undefined;
+  const paymentGateway: OrderPaymentGateway | undefined =
+    data.paymentGateway === 'sandbox' ||
+    data.paymentGateway === 'razorpay' ||
+    data.paymentGateway === 'cod'
+      ? data.paymentGateway
+      : undefined;
+  const paymentMode: PaymentMode | undefined =
+    data.paymentMode === 'test' || data.paymentMode === 'live'
+      ? data.paymentMode
+      : undefined;
 
   return {
     orderId: String(data.orderId ?? docId),
@@ -343,6 +390,13 @@ function mapOrderDocument(docId: string, data: Record<string, unknown>): OrderRe
     createdAt: createdAtVal,
     status: normalizeOrderStatus(data.status),
     paymentMethod: data.paymentMethod === 'cod' ? 'cod' : 'upi-card',
+    paymentStatus,
+    paymentGateway,
+    paymentMode,
+    paymentTransactionId:
+      typeof data.paymentTransactionId === 'string' ? data.paymentTransactionId : undefined,
+    paymentInstrument:
+      typeof data.paymentInstrument === 'string' ? data.paymentInstrument : undefined,
     items: Array.isArray(data.items) ? (data.items as OrderRecord['items']) : [],
     subtotal: Number(data.subtotal ?? 0),
     discount: Number(data.discount ?? 0),
@@ -481,6 +535,62 @@ export async function saveAdminSecurityPinHash(pinHash: string): Promise<void> {
       pinHash,
       updatedAt: serverTimestamp(),
     });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export const DEFAULT_PAYMENT_GATEWAY_CONFIG: PaymentGatewayConfig = {
+  provider: 'sandbox',
+  onlineEnabled: true,
+  codEnabled: true,
+  upiEnabled: true,
+  cardEnabled: true,
+  netbankingEnabled: true,
+  walletEnabled: true,
+};
+
+export async function fetchPaymentGatewayConfig(): Promise<PaymentGatewayConfig> {
+  const path = 'adminSettings/payments';
+  try {
+    const snap = await getDoc(doc(db, 'adminSettings', 'payments'));
+    if (!snap.exists()) return DEFAULT_PAYMENT_GATEWAY_CONFIG;
+    const data = snap.data();
+    return {
+      provider: data.provider === 'razorpay' ? 'razorpay' : 'sandbox',
+      onlineEnabled: typeof data.onlineEnabled === 'boolean' ? data.onlineEnabled : true,
+      codEnabled: typeof data.codEnabled === 'boolean' ? data.codEnabled : true,
+      upiEnabled: typeof data.upiEnabled === 'boolean' ? data.upiEnabled : true,
+      cardEnabled: typeof data.cardEnabled === 'boolean' ? data.cardEnabled : true,
+      netbankingEnabled:
+        typeof data.netbankingEnabled === 'boolean' ? data.netbankingEnabled : true,
+      walletEnabled: typeof data.walletEnabled === 'boolean' ? data.walletEnabled : true,
+    };
+  } catch {
+    return DEFAULT_PAYMENT_GATEWAY_CONFIG;
+  }
+}
+
+export async function savePaymentGatewayConfigAdmin(
+  config: PaymentGatewayConfig
+): Promise<PaymentGatewayConfig> {
+  const path = 'adminSettings/payments';
+  const cleanConfig: PaymentGatewayConfig = {
+    provider: config.provider === 'razorpay' ? 'razorpay' : 'sandbox',
+    onlineEnabled: Boolean(config.onlineEnabled),
+    codEnabled: Boolean(config.codEnabled),
+    upiEnabled: Boolean(config.upiEnabled),
+    cardEnabled: Boolean(config.cardEnabled),
+    netbankingEnabled: Boolean(config.netbankingEnabled),
+    walletEnabled: Boolean(config.walletEnabled),
+  };
+
+  try {
+    await setDoc(doc(db, 'adminSettings', 'payments'), {
+      ...cleanConfig,
+      updatedAt: serverTimestamp(),
+    });
+    return cleanConfig;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }

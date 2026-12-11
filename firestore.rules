@@ -102,6 +102,7 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'orderId', 'userId', 'customerEmail', 'customerPhone', 'status', 'paymentMethod',
+          'paymentStatus', 'paymentGateway', 'paymentMode', 'paymentTransactionId', 'paymentInstrument',
           'items', 'subtotal', 'discount', 'promoCode', 'shippingFee',
           'total', 'shipping', 'createdAt'
         ])
@@ -111,6 +112,11 @@ service cloud.firestore {
         && data.customerPhone is string && data.customerPhone.size() >= 10 && data.customerPhone.size() <= 20
         && data.status is string && data.status == 'Confirmed — Preparing Shipment'
         && data.paymentMethod is string && data.paymentMethod in ['upi-card', 'cod']
+        && (!('paymentStatus' in data) || (data.paymentStatus is string && data.paymentStatus in ['paid', 'cod_pending']))
+        && (!('paymentGateway' in data) || (data.paymentGateway is string && data.paymentGateway in ['sandbox', 'razorpay', 'cod']))
+        && (!('paymentMode' in data) || (data.paymentMode is string && data.paymentMode in ['test', 'live']))
+        && (!('paymentTransactionId' in data) || (data.paymentTransactionId is string && data.paymentTransactionId.size() >= 3 && data.paymentTransactionId.size() <= 64 && data.paymentTransactionId.matches('^[a-zA-Z0-9_\\-]+$')))
+        && (!('paymentInstrument' in data) || (data.paymentInstrument is string && data.paymentInstrument.size() <= 80))
         && data.items is list && data.items.size() >= 1 && data.items.size() <= 20
         && isValidOrderItem(data.items[0])
         && data.subtotal is number && data.subtotal >= 0 && data.subtotal <= 500000
@@ -169,19 +175,44 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // Admin Security Settings (Publicly verifiable salted SHA-256 hash only; writes strictly verified store admin)
+    // Admin Settings (Publicly readable non-PII security hash & payment toggles; writes strictly verified store admin)
+    function isValidPaymentGatewaySetting(data) {
+      return data.keys().hasAll([
+          'provider', 'onlineEnabled', 'codEnabled',
+          'upiEnabled', 'cardEnabled', 'netbankingEnabled', 'walletEnabled', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'provider', 'onlineEnabled', 'codEnabled',
+          'upiEnabled', 'cardEnabled', 'netbankingEnabled', 'walletEnabled', 'updatedAt'
+        ])
+        && data.provider is string && data.provider in ['sandbox', 'razorpay']
+        && data.onlineEnabled is bool
+        && data.codEnabled is bool
+        && data.upiEnabled is bool
+        && data.cardEnabled is bool
+        && data.netbankingEnabled is bool
+        && data.walletEnabled is bool
+        && data.updatedAt == request.time;
+    }
+
     match /adminSettings/{settingId} {
-      allow get: if settingId == 'security';
+      allow get: if settingId == 'security' || settingId == 'payments';
       allow list: if false;
 
-      allow create, update: if isAdmin()
-        && settingId == 'security'
-        && incoming().keys().hasAll(['pinHash', 'updatedAt'])
-        && incoming().keys().hasOnly(['pinHash', 'updatedAt'])
-        && incoming().pinHash is string
-        && incoming().pinHash.size() == 64
-        && incoming().pinHash.matches('^[a-f0-9]{64}$')
-        && incoming().updatedAt == request.time;
+      allow create, update: if isAdmin() && (
+        (
+          settingId == 'security'
+          && incoming().keys().hasAll(['pinHash', 'updatedAt'])
+          && incoming().keys().hasOnly(['pinHash', 'updatedAt'])
+          && incoming().pinHash is string
+          && incoming().pinHash.size() == 64
+          && incoming().pinHash.matches('^[a-f0-9]{64}$')
+          && incoming().updatedAt == request.time
+        ) || (
+          settingId == 'payments'
+          && isValidPaymentGatewaySetting(incoming())
+        )
+      );
 
       allow delete: if false;
     }

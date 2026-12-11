@@ -179,6 +179,15 @@ export function OrderTrackerModal({
                     {item.quantity}× {item.name} · {item.packLabel}
                   </p>
                 ))}
+                {selectedOrder.paymentTransactionId && (
+                  <p className="pt-1.5 text-[11px] font-mono text-[#007A6E]">
+                    Payment: {selectedOrder.paymentInstrument || selectedOrder.paymentMethod} ·{' '}
+                    {selectedOrder.paymentTransactionId}
+                    {selectedOrder.paymentMode === 'test' && selectedOrder.paymentMethod !== 'cod'
+                      ? ' (Test Mode)'
+                      : ''}
+                  </p>
+                )}
               </div>
 
               <div className="pt-3 border-t border-[#171918]/8">

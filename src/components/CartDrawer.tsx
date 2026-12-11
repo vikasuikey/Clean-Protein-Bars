@@ -21,13 +21,27 @@ import {
   formatINR,
   type PromoOffer,
 } from '../data/products';
-import type { CartItem, OrderRecord, PaymentMethod, ShippingDetails } from '../types/cart';
+import {
+  generateSandboxTransactionId,
+  getRazorpayKeyStatus,
+  launchRazorpayCheckout,
+} from '../lib/paymentGateway';
+import type {
+  CartItem,
+  OrderRecord,
+  PaymentGatewayConfig,
+  PaymentMethod,
+  PaymentVerificationResult,
+  ShippingDetails,
+} from '../types/cart';
+import { PaymentGatewayModal } from './PaymentGatewayModal';
 
 interface CartDrawerProps {
   isOpen: boolean;
   items: CartItem[];
   promoCode: string | null;
   promoOffers: PromoOffer[];
+  paymentGatewayConfig: PaymentGatewayConfig;
   isNewCustomer: boolean;
   user: User | null;
   savedCustomerShipping: ShippingDetails | null;
@@ -52,6 +66,7 @@ export function CartDrawer({
   items,
   promoCode,
   promoOffers,
+  paymentGatewayConfig,
   isNewCustomer,
   user,
   savedCustomerShipping,
@@ -84,6 +99,23 @@ export function CartDrawer({
   const [formError, setFormError] = useState<string | null>(null);
   const [submittingOrder, setSubmittingOrder] = useState(false);
   const [confirmedOrder, setConfirmedOrder] = useState<OrderRecord | null>(null);
+  const [pendingSandboxPayment, setPendingSandboxPayment] = useState<{
+    orderId: string;
+    shipping: ShippingDetails;
+    fallbackNotice?: string | null;
+  } | null>(null);
+
+  const razorpayStatus = getRazorpayKeyStatus();
+  const isRazorpayActive =
+    paymentGatewayConfig.provider === 'razorpay' && razorpayStatus.configured;
+
+  useEffect(() => {
+    if (!paymentGatewayConfig.onlineEnabled && paymentGatewayConfig.codEnabled) {
+      setPaymentMethod('cod');
+    } else if (paymentGatewayConfig.onlineEnabled && !paymentGatewayConfig.codEnabled) {
+      setPaymentMethod('upi-card');
+    }
+  }, [paymentGatewayConfig.onlineEnabled, paymentGatewayConfig.codEnabled]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -255,6 +287,44 @@ export function CartDrawer({
     }
   };
 
+  const finalizeOrderPlacement = async (
+    orderId: string,
+    validatedShipping: ShippingDetails,
+    paymentResult: PaymentVerificationResult
+  ) => {
+    const newOrder: OrderRecord = {
+      orderId,
+      createdAt: new Date().toISOString(),
+      status: 'Confirmed — Preparing Shipment',
+      paymentMethod,
+      paymentStatus: paymentResult.paymentStatus,
+      paymentGateway: paymentResult.paymentGateway,
+      paymentMode: paymentResult.paymentMode,
+      paymentTransactionId: paymentResult.paymentTransactionId,
+      paymentInstrument: paymentResult.paymentInstrument,
+      items: [...items],
+      subtotal,
+      discount,
+      promoCode: promoApplicable ? promoCode : null,
+      shippingFee,
+      total,
+      shipping: validatedShipping,
+    };
+
+    setSubmittingOrder(true);
+    try {
+      await onPlaceOrder(newOrder);
+      setPendingSandboxPayment(null);
+      setIsEditingDelivery(false);
+      setConfirmedOrder(newOrder);
+      setStep('confirmed');
+    } catch {
+      setFormError('Payment succeeded, but saving the order failed. Please retry.');
+    } finally {
+      setSubmittingOrder(false);
+    }
+  };
+
   const handleCheckoutSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setFormError(null);
@@ -270,31 +340,56 @@ export function CartDrawer({
     if (!validated) return;
 
     const randomCode = Math.floor(100000 + Math.random() * 900000);
-    const newOrder: OrderRecord = {
-      orderId: `SNK-${randomCode}`,
-      createdAt: new Date().toISOString(),
-      status: 'Confirmed — Preparing Shipment',
-      paymentMethod,
-      items: [...items],
-      subtotal,
-      discount,
-      promoCode: promoApplicable ? promoCode : null,
-      shippingFee,
-      total,
-      shipping: validated,
-    };
+    const orderId = `SNK-${randomCode}`;
 
-    setSubmittingOrder(true);
-    try {
-      await onPlaceOrder(newOrder);
-      setIsEditingDelivery(false);
-      setConfirmedOrder(newOrder);
-      setStep('confirmed');
-    } catch {
-      setFormError('Could not save your order right now. Please try again.');
-    } finally {
-      setSubmittingOrder(false);
+    if (paymentMethod === 'cod') {
+      await finalizeOrderPlacement(orderId, validated, {
+        paymentStatus: 'cod_pending',
+        paymentGateway: 'cod',
+        paymentMode: 'test',
+        paymentTransactionId: generateSandboxTransactionId('cod_ref'),
+        paymentInstrument: 'Cash on Delivery',
+      });
+      return;
     }
+
+    // Online payment via Razorpay Test/Live SDK when configured and enabled
+    if (isRazorpayActive) {
+      setSubmittingOrder(true);
+      try {
+        const paymentResult = await launchRazorpayCheckout({
+          orderId,
+          amountInr: total,
+          customerName: validated.fullName,
+          customerPhone: validated.phone,
+          customerEmail: user.email,
+          config: paymentGatewayConfig,
+        });
+        await finalizeOrderPlacement(orderId, validated, paymentResult);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'Payment failed.';
+        if (message === 'PAYMENT_CANCELLED') {
+          setFormError('Payment window was closed before completion. You can retry anytime.');
+        } else {
+          setFormError(message);
+        }
+      } finally {
+        setSubmittingOrder(false);
+      }
+      return;
+    }
+
+    // Default: Built-in Free Sandbox Payment Gateway (works instantly with zero API keys)
+    const fallbackNotice =
+      paymentGatewayConfig.provider === 'razorpay' && !razorpayStatus.configured
+        ? 'Razorpay key not set in environment yet — running built-in Free Sandbox Gateway.'
+        : null;
+
+    setPendingSandboxPayment({
+      orderId,
+      shipping: validated,
+      fallbackNotice,
+    });
   };
 
   return (
@@ -576,32 +671,59 @@ export function CartDrawer({
               )}
 
               <div>
-                <p className="text-xs font-semibold text-[#171918] mb-2.5">Payment Method</p>
-                <div className="grid grid-cols-2 gap-2.5">
-                  <button
-                    type="button"
-                    onClick={() => setPaymentMethod('upi-card')}
-                    className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
-                      paymentMethod === 'upi-card'
-                        ? 'border-[#007A6E] bg-[#007A6E]/[0.06]'
-                        : 'border-[#171918]/12 bg-white'
-                    }`}
-                  >
-                    <p className="text-xs font-semibold text-[#171918]">UPI / Card</p>
-                    <p className="text-[11px] text-[#5C6360] mt-0.5">Instant · Razorpay</p>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setPaymentMethod('cod')}
-                    className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
-                      paymentMethod === 'cod'
-                        ? 'border-[#007A6E] bg-[#007A6E]/[0.06]'
-                        : 'border-[#171918]/12 bg-white'
-                    }`}
-                  >
-                    <p className="text-xs font-semibold text-[#171918]">Cash on Delivery</p>
-                    <p className="text-[11px] text-[#5C6360] mt-0.5">Pay at doorstep · ₹0 extra</p>
-                  </button>
+                <div className="flex items-center justify-between gap-2 mb-2.5">
+                  <p className="text-xs font-semibold text-[#171918]">Payment Method</p>
+                  {paymentMethod === 'upi-card' && (
+                    <span className="text-[10px] font-mono font-semibold px-2 py-0.5 rounded bg-[#FFFBEB] text-[#92400E] border border-[#FDE68A]">
+                      {isRazorpayActive
+                        ? razorpayStatus.mode === 'live'
+                          ? 'RAZORPAY LIVE'
+                          : 'RAZORPAY TEST'
+                        : 'SANDBOX TEST MODE'}
+                    </span>
+                  )}
+                </div>
+                <div
+                  className={`grid gap-2.5 ${
+                    paymentGatewayConfig.onlineEnabled && paymentGatewayConfig.codEnabled
+                      ? 'grid-cols-2'
+                      : 'grid-cols-1'
+                  }`}
+                >
+                  {paymentGatewayConfig.onlineEnabled && (
+                    <button
+                      type="button"
+                      onClick={() => setPaymentMethod('upi-card')}
+                      className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
+                        paymentMethod === 'upi-card'
+                          ? 'border-[#007A6E] bg-[#007A6E]/[0.06]'
+                          : 'border-[#171918]/12 bg-white'
+                      }`}
+                    >
+                      <p className="text-xs font-semibold text-[#171918]">UPI / Card / Netbanking</p>
+                      <p className="text-[11px] text-[#5C6360] mt-0.5">
+                        {isRazorpayActive
+                          ? razorpayStatus.mode === 'live'
+                            ? 'Razorpay · Instant'
+                            : 'Razorpay · Free Test Mode'
+                          : 'Free Sandbox · Test Mode'}
+                      </p>
+                    </button>
+                  )}
+                  {paymentGatewayConfig.codEnabled && (
+                    <button
+                      type="button"
+                      onClick={() => setPaymentMethod('cod')}
+                      className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
+                        paymentMethod === 'cod'
+                          ? 'border-[#007A6E] bg-[#007A6E]/[0.06]'
+                          : 'border-[#171918]/12 bg-white'
+                      }`}
+                    >
+                      <p className="text-xs font-semibold text-[#171918]">Cash on Delivery</p>
+                      <p className="text-[11px] text-[#5C6360] mt-0.5">Pay at doorstep · ₹0 extra</p>
+                    </button>
+                  )}
                 </div>
               </div>
 
@@ -810,10 +932,12 @@ export function CartDrawer({
                 className="w-full h-12 rounded-lg bg-[#007A6E] text-white text-sm font-semibold hover:bg-[#00635A] disabled:opacity-60 active:scale-[0.99] transition-all cursor-pointer disabled:cursor-not-allowed"
               >
                 {submittingOrder
-                  ? 'Placing Order...'
+                  ? 'Processing Order...'
                   : paymentMethod === 'cod'
                     ? `Confirm COD Order · ${formatINR(total)}`
-                    : `Place Order via UPI / Card · ${formatINR(total)}`}
+                    : isRazorpayActive
+                      ? `Pay via Razorpay · ${formatINR(total)}`
+                      : `Pay via Sandbox Gateway · ${formatINR(total)}`}
               </button>
             </div>
           </form>
@@ -843,14 +967,29 @@ export function CartDrawer({
                     {confirmedOrder.shipping.pinCode}
                   </span>
                 </div>
-                <div className="flex justify-between">
+                <div className="flex justify-between gap-2">
                   <span className="text-[#5C6360]">Payment</span>
-                  <span className="font-medium text-[#171918]">
-                    {confirmedOrder.paymentMethod === 'cod'
-                      ? 'Cash on Delivery'
-                      : 'Paid via UPI / Card'}
+                  <span className="font-medium text-[#171918] text-right">
+                    {confirmedOrder.paymentInstrument ||
+                      (confirmedOrder.paymentMethod === 'cod'
+                        ? 'Cash on Delivery'
+                        : 'Paid via UPI / Card')}
+                    {confirmedOrder.paymentMode === 'test' &&
+                      confirmedOrder.paymentMethod !== 'cod' && (
+                        <span className="ml-1.5 text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#FFFBEB] text-[#92400E] border border-[#FDE68A]">
+                          TEST
+                        </span>
+                      )}
                   </span>
                 </div>
+                {confirmedOrder.paymentTransactionId && (
+                  <div className="flex justify-between gap-2">
+                    <span className="text-[#5C6360]">Transaction ID</span>
+                    <span className="font-mono text-[11px] text-[#007A6E] break-all text-right">
+                      {confirmedOrder.paymentTransactionId}
+                    </span>
+                  </div>
+                )}
                 <div className="pt-2.5 border-t border-[#171918]/8 space-y-1.5">
                   {confirmedOrder.items.map((item) => (
                     <div key={item.lineId} className="flex justify-between gap-2 text-[#4A504D]">
@@ -890,6 +1029,28 @@ export function CartDrawer({
           </div>
         )}
       </div>
+
+      {/* Built-in Free Sandbox Payment Gateway Modal */}
+      {pendingSandboxPayment && (
+        <PaymentGatewayModal
+          isOpen={Boolean(pendingSandboxPayment)}
+          orderId={pendingSandboxPayment.orderId}
+          amount={total}
+          customerName={pendingSandboxPayment.shipping.fullName}
+          customerPhone={pendingSandboxPayment.shipping.phone}
+          customerEmail={user?.email}
+          config={paymentGatewayConfig}
+          fallbackNotice={pendingSandboxPayment.fallbackNotice}
+          onCancel={() => setPendingSandboxPayment(null)}
+          onPaymentSuccess={(result) => {
+            void finalizeOrderPlacement(
+              pendingSandboxPayment.orderId,
+              pendingSandboxPayment.shipping,
+              result
+            );
+          }}
+        />
+      )}
     </div>
   );
 }

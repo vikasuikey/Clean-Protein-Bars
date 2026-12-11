@@ -173,15 +173,30 @@ export function InvoicePreviewModal({
             <div className="flex justify-between gap-2">
               <span className="text-[#5C6360]">Payment Method</span>
               <span className="font-medium text-[#171918] text-right">
-                {order.paymentMethod === 'cod' ? 'Cash on Delivery (COD)' : 'UPI / Card (Prepaid)'}
+                {order.paymentInstrument ||
+                  (order.paymentMethod === 'cod'
+                    ? 'Cash on Delivery (COD)'
+                    : 'UPI / Card (Prepaid)')}
               </span>
             </div>
             <div className="flex justify-between gap-2">
               <span className="text-[#5C6360]">Payment Status</span>
               <span className="font-medium text-[#171918] text-right">
-                {order.paymentMethod === 'cod' ? 'Payable on Delivery' : 'Paid in Full'}
+                {order.paymentMethod === 'cod'
+                  ? 'Payable on Delivery'
+                  : order.paymentMode === 'test'
+                    ? 'Paid (Sandbox Test Mode)'
+                    : 'Paid in Full'}
               </span>
             </div>
+            {order.paymentTransactionId && (
+              <div className="flex justify-between gap-2">
+                <span className="text-[#5C6360]">Transaction ID</span>
+                <span className="font-mono text-[11px] font-medium text-[#007A6E] text-right break-all">
+                  {order.paymentTransactionId}
+                </span>
+              </div>
+            )}
             <div className="flex justify-between gap-2">
               <span className="text-[#5C6360]">Total Units</span>
               <span className="font-mono font-medium text-[#171918] tabular-nums">

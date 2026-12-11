@@ -14,6 +14,28 @@ export interface CartItem {
 }
 
 export type PaymentMethod = 'upi-card' | 'cod';
+export type PaymentGatewayProvider = 'sandbox' | 'razorpay';
+export type OrderPaymentGateway = PaymentGatewayProvider | 'cod';
+export type PaymentMode = 'test' | 'live';
+export type PaymentStatus = 'paid' | 'cod_pending';
+
+export interface PaymentGatewayConfig {
+  provider: PaymentGatewayProvider;
+  onlineEnabled: boolean;
+  codEnabled: boolean;
+  upiEnabled: boolean;
+  cardEnabled: boolean;
+  netbankingEnabled: boolean;
+  walletEnabled: boolean;
+}
+
+export interface PaymentVerificationResult {
+  paymentStatus: PaymentStatus;
+  paymentGateway: OrderPaymentGateway;
+  paymentMode: PaymentMode;
+  paymentTransactionId: string;
+  paymentInstrument: string;
+}
 
 export interface ShippingDetails {
   fullName: string;
@@ -35,6 +57,11 @@ export interface OrderRecord {
   createdAt: string;
   status: OrderStatus;
   paymentMethod: PaymentMethod;
+  paymentStatus?: PaymentStatus;
+  paymentGateway?: OrderPaymentGateway;
+  paymentMode?: PaymentMode;
+  paymentTransactionId?: string;
+  paymentInstrument?: string;
   items: CartItem[];
   subtotal: number;
   discount: number;

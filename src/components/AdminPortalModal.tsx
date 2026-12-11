@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react
 import { signInWithPopup, signInWithRedirect, type User } from 'firebase/auth';
 import {
   Check,
+  CreditCard,
   KeyRound,
   Lock,
   MapPin,
@@ -30,8 +31,9 @@ import {
   updateOrderStatusAdmin,
   type CustomerProfile,
 } from '../lib/firebase';
-import type { OrderRecord, OrderStatus } from '../types/cart';
+import type { OrderRecord, OrderStatus, PaymentGatewayConfig } from '../types/cart';
 import { AdminItemsTab, AdminPromosTab } from './AdminCatalogAndPromoTabs';
+import { AdminPaymentsTab } from './AdminPaymentsTab';
 
 interface AdminPortalModalProps {
   isOpen: boolean;
@@ -39,10 +41,12 @@ interface AdminPortalModalProps {
   localOrders: OrderRecord[];
   catalogProducts: Product[];
   promoOffers: PromoOffer[];
+  paymentGatewayConfig: PaymentGatewayConfig;
   onSaveCatalogProduct: (product: Product) => Promise<void>;
   onDeleteOrResetCatalogProduct: (product: Product) => Promise<void>;
   onSavePromoOffer: (offer: PromoOffer) => Promise<void>;
   onDeletePromoOffer: (code: string) => Promise<void>;
+  onSavePaymentGatewayConfig: (config: PaymentGatewayConfig) => Promise<void>;
   onClose: () => void;
   onOpenInvoice: (order: OrderRecord) => void;
   onOrderStatusChanged?: (orderId: string, status: OrderStatus) => void;
@@ -51,7 +55,7 @@ interface AdminPortalModalProps {
 const ADMIN_UNLOCKED_STORAGE_KEY = 'snackergy_admin_pin_unlocked';
 export const ADMIN_REOPEN_STORAGE_KEY = 'snackergy_admin_reopen';
 
-type AdminTab = 'orders' | 'customers' | 'items' | 'promos';
+type AdminTab = 'orders' | 'customers' | 'items' | 'promos' | 'payments';
 
 const ORDER_STATUS_OPTIONS: OrderStatus[] = [
   'Confirmed — Preparing Shipment',
@@ -81,10 +85,12 @@ export function AdminPortalModal({
   localOrders,
   catalogProducts,
   promoOffers,
+  paymentGatewayConfig,
   onSaveCatalogProduct,
   onDeleteOrResetCatalogProduct,
   onSavePromoOffer,
   onDeletePromoOffer,
+  onSavePaymentGatewayConfig,
   onClose,
   onOpenInvoice,
   onOrderStatusChanged,
@@ -750,6 +756,18 @@ export function AdminPortalModal({
               <Tag className="w-4 h-4" aria-hidden="true" />
               <span>Promos &amp; Offers ({promoOffers.filter((p) => p.active).length})</span>
             </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('payments')}
+              className={`inline-flex items-center gap-2 px-4 py-2.5 text-xs sm:text-sm font-semibold border-b-2 transition-colors whitespace-nowrap cursor-pointer ${
+                activeTab === 'payments'
+                  ? 'border-[#007A6E] text-[#007A6E]'
+                  : 'border-transparent text-[#5C6360] hover:text-[#171918]'
+              }`}
+            >
+              <CreditCard className="w-4 h-4" aria-hidden="true" />
+              <span>Payments &amp; Sandbox</span>
+            </button>
           </div>
 
           {/* Main Scrollable Content */}
@@ -817,8 +835,21 @@ export function AdminPortalModal({
                                 {formatDateTime(order.createdAt)}
                               </span>
                               <span className="text-[11px] font-medium px-2 py-0.5 rounded bg-[#EFECE5] text-[#171918]">
-                                {order.paymentMethod === 'cod' ? 'Cash on Delivery' : 'UPI / Card'}
+                                {order.paymentInstrument ||
+                                  (order.paymentMethod === 'cod'
+                                    ? 'Cash on Delivery'
+                                    : 'UPI / Card')}
                               </span>
+                              {order.paymentTransactionId && (
+                                <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-[#007A6E]/10 text-[#00635A]">
+                                  {order.paymentTransactionId}
+                                </span>
+                              )}
+                              {order.paymentMode === 'test' && order.paymentMethod !== 'cod' && (
+                                <span className="text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded bg-[#FFFBEB] text-[#92400E] border border-[#FDE68A]">
+                                  TEST
+                                </span>
+                              )}
                             </div>
                             <p className="mt-1 text-xs text-[#4A504D]">
                               <strong className="text-[#171918]">{order.shipping.fullName}</strong> ·{' '}
@@ -1005,6 +1036,17 @@ export function AdminPortalModal({
                 promos={promoOffers}
                 onSavePromo={onSavePromoOffer}
                 onDeletePromo={onDeletePromoOffer}
+              />
+            )}
+
+            {/* TAB 5: PAYMENTS & SANDBOX GATEWAY */}
+            {activeTab === 'payments' && (
+              <AdminPaymentsTab
+                config={paymentGatewayConfig}
+                orders={orders}
+                isVerifiedAdmin={isVerifiedAdmin}
+                onSaveConfig={onSavePaymentGatewayConfig}
+                onOpenInvoice={onOpenInvoice}
               />
             )}
           </div>

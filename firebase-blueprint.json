@@ -90,6 +90,32 @@
           "enum": ["upi-card", "cod"],
           "description": "Chosen checkout payment method."
         },
+        "paymentStatus": {
+          "type": "string",
+          "enum": ["paid", "cod_pending"],
+          "description": "Payment capture status."
+        },
+        "paymentGateway": {
+          "type": "string",
+          "enum": ["sandbox", "razorpay", "cod"],
+          "description": "Payment gateway used to authorize the order."
+        },
+        "paymentMode": {
+          "type": "string",
+          "enum": ["test", "live"],
+          "description": "Whether payment was processed in sandbox/test mode or live mode."
+        },
+        "paymentTransactionId": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Gateway transaction or reference ID."
+        },
+        "paymentInstrument": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Masked payment instrument label (e.g., UPI or Visa last 4 digits)."
+        },
         "items": {
           "type": "array",
           "description": "Bounded list of purchased bar line items (1 to 20 items)."
@@ -160,6 +186,29 @@
         }
       },
       "required": ["pinHash", "updatedAt"]
+    },
+    "PaymentGatewaySetting": {
+      "title": "PaymentGatewaySetting",
+      "description": "Publicly readable, non-secret checkout payment gateway mode and rail toggles writable strictly by the verified store admin.",
+      "type": "object",
+      "properties": {
+        "provider": {
+          "type": "string",
+          "enum": ["sandbox", "razorpay"],
+          "description": "Active online checkout gateway provider."
+        },
+        "onlineEnabled": { "type": "boolean" },
+        "codEnabled": { "type": "boolean" },
+        "upiEnabled": { "type": "boolean" },
+        "cardEnabled": { "type": "boolean" },
+        "netbankingEnabled": { "type": "boolean" },
+        "walletEnabled": { "type": "boolean" },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["provider", "onlineEnabled", "codEnabled", "upiEnabled", "cardEnabled", "netbankingEnabled", "walletEnabled", "updatedAt"]
     },
     "CatalogItem": {
       "title": "CatalogItem",

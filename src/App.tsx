@@ -26,10 +26,12 @@ import {
   type PromoOffer,
 } from './data/products';
 import {
+  DEFAULT_PAYMENT_GATEWAY_CONFIG,
   auth,
   deleteCatalogProductAdmin,
   deletePromoOfferAdmin,
   fetchCatalogOverrides,
+  fetchPaymentGatewayConfig,
   fetchPromoOffers,
   fetchUserOrders,
   fetchUserProfile,
@@ -39,10 +41,17 @@ import {
   saveCatalogProductAdmin,
   saveCustomerShippingDetails,
   saveOrderToFirestore,
+  savePaymentGatewayConfigAdmin,
   savePromoOfferAdmin,
   syncUserProfile,
 } from './lib/firebase';
-import type { CartItem, OrderRecord, OrderStatus, ShippingDetails } from './types/cart';
+import type {
+  CartItem,
+  OrderRecord,
+  OrderStatus,
+  PaymentGatewayConfig,
+  ShippingDetails,
+} from './types/cart';
 
 const CART_STORAGE_KEY = 'snackergy_cart_v1';
 const ORDERS_STORAGE_KEY = 'snackergy_orders_v1';
@@ -65,6 +74,9 @@ export default function App() {
   );
   const [catalogProducts, setCatalogProducts] = useState<Product[]>(SNACKERGY_PRODUCTS);
   const [promoOffers, setPromoOffers] = useState<PromoOffer[]>(DEFAULT_PROMO_OFFERS);
+  const [paymentGatewayConfig, setPaymentGatewayConfig] = useState<PaymentGatewayConfig>(
+    DEFAULT_PAYMENT_GATEWAY_CONFIG
+  );
   const [promoCode, setPromoCode] = useState<string | null>(null);
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
   const [cartOpen, setCartOpen] = useState(false);
@@ -110,13 +122,14 @@ export default function App() {
     }
   }, []);
 
-  // Load live catalog overrides & promo offers from Firestore for all shoppers
+  // Load live catalog overrides, promo offers & payment gateway settings from Firestore for all shoppers
   useEffect(() => {
     let cancelled = false;
     const loadStorefrontConfig = async () => {
-      const [catalogRes, promosRes] = await Promise.allSettled([
+      const [catalogRes, promosRes, paymentRes] = await Promise.allSettled([
         fetchCatalogOverrides(),
         fetchPromoOffers(),
+        fetchPaymentGatewayConfig(),
       ]);
       if (cancelled) return;
 
@@ -125,6 +138,9 @@ export default function App() {
       }
       if (promosRes.status === 'fulfilled' && promosRes.value.length > 0) {
         setPromoOffers(mergePromoOffers(DEFAULT_PROMO_OFFERS, promosRes.value));
+      }
+      if (paymentRes.status === 'fulfilled') {
+        setPaymentGatewayConfig(paymentRes.value);
       }
     };
     void loadStorefrontConfig();
@@ -479,6 +495,12 @@ export default function App() {
     );
   };
 
+  const handleSavePaymentGatewayConfig = async (config: PaymentGatewayConfig) => {
+    const saved = await savePaymentGatewayConfigAdmin(config);
+    setPaymentGatewayConfig(saved);
+    setToastMessage('Payment gateway settings updated');
+  };
+
   const scrollToShop = () => {
     document.getElementById('shop')?.scrollIntoView({ behavior: 'smooth' });
   };
@@ -547,6 +569,7 @@ export default function App() {
         items={cartItems}
         promoCode={promoCode}
         promoOffers={promoOffers}
+        paymentGatewayConfig={paymentGatewayConfig}
         isNewCustomer={isNewCustomer}
         user={user}
         savedCustomerShipping={savedCustomerShipping}
@@ -595,10 +618,12 @@ export default function App() {
         localOrders={orders}
         catalogProducts={catalogProducts}
         promoOffers={promoOffers}
+        paymentGatewayConfig={paymentGatewayConfig}
         onSaveCatalogProduct={handleSaveCatalogProduct}
         onDeleteOrResetCatalogProduct={handleDeleteOrResetCatalogProduct}
         onSavePromoOffer={handleSavePromoOffer}
         onDeletePromoOffer={handleDeletePromoOffer}
+        onSavePaymentGatewayConfig={handleSavePaymentGatewayConfig}
         onClose={() => setAdminOpen(false)}
         onOpenInvoice={setInvoiceOrder}
         onOrderStatusChanged={(orderId: string, status: OrderStatus) => {
