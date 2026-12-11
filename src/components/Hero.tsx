@@ -7,10 +7,16 @@ interface HeroProps {
   onExploreCustomBox: () => void;
 }
 
-const PROOF_METRICS = [
+interface ProofMetric {
+  value?: string;
+  label: string;
+  sublabel: string;
+}
+
+const PROOF_METRICS: ProofMetric[] = [
   { value: '20g', label: 'Clean Protein', sublabel: 'Pea & cold-filtered whey isolate' },
-  { value: '0g', label: 'Added Sugar', sublabel: 'Sweetened only with dates & monk fruit' },
-  { value: '≤ 9', label: 'Real Ingredients', sublabel: 'Whole roasted nuts, cocoa & berries' },
+  { value: 'Zero', label: 'Added Sugar', sublabel: 'Sweetened only with dates & monk fruit' },
+  { label: 'Real Ingredients', sublabel: 'Whole roasted nuts, cocoa & berries' },
   { value: '7 Days', label: 'Small-Batch Fresh', sublabel: 'Pressed & shipped from Bengaluru' },
 ];
 
@@ -95,11 +101,22 @@ export function Hero({ onShopNow, onExploreCustomBox }: HeroProps) {
         <div className="mt-10 sm:mt-12 pt-8 border-t border-[#171918]/10 grid grid-cols-2 lg:grid-cols-4 gap-6 sm:gap-8">
           {PROOF_METRICS.map((metric) => (
             <div key={metric.label} className="min-w-0">
-              <p className="font-display text-2xl sm:text-3xl font-bold text-[#171918] tabular-nums">
-                {metric.value}
-              </p>
-              <p className="mt-1 text-sm font-semibold text-[#171918]">{metric.label}</p>
-              <p className="mt-0.5 text-xs text-[#5C6360] leading-relaxed">{metric.sublabel}</p>
+              {metric.value ? (
+                <>
+                  <p className="font-display text-2xl sm:text-3xl font-bold text-[#171918] tabular-nums">
+                    {metric.value}
+                  </p>
+                  <p className="mt-1 text-sm font-semibold text-[#171918]">{metric.label}</p>
+                  <p className="mt-0.5 text-xs text-[#5C6360] leading-relaxed">{metric.sublabel}</p>
+                </>
+              ) : (
+                <>
+                  <p className="font-display text-2xl sm:text-3xl font-bold text-[#171918] leading-tight">
+                    {metric.label}
+                  </p>
+                  <p className="mt-1.5 text-xs text-[#5C6360] leading-relaxed">{metric.sublabel}</p>
+                </>
+              )}
             </div>
           ))}
         </div>

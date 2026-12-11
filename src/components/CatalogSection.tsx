@@ -1,12 +1,15 @@
 import { useMemo, useState } from 'react';
-import { Plus, Search, SlidersHorizontal, Star } from 'lucide-react';
+import { Minus, Plus, Search, SlidersHorizontal, Star } from 'lucide-react';
 import { formatINR, type Product, type ProductCategory } from '../data/products';
+import type { CartItem } from '../types/cart';
 import { ProductArtwork } from './ProductArtwork';
 
 interface CatalogSectionProps {
   products: Product[];
+  cartItems: CartItem[];
   onSelectProduct: (product: Product) => void;
   onQuickAdd: (product: Product) => void;
+  onUpdateQuantity: (lineId: string, delta: number) => void;
 }
 
 type FilterOption = 'all' | ProductCategory | 'bundles-sub';
@@ -21,8 +24,10 @@ const FILTER_TABS: { id: FilterOption; label: string }[] = [
 
 export function CatalogSection({
   products,
+  cartItems,
   onSelectProduct,
   onQuickAdd,
+  onUpdateQuantity,
 }: CatalogSectionProps) {
   const [activeFilter, setActiveFilter] = useState<FilterOption>('all');
   const [sortBy, setSortBy] = useState<SortOption>('featured');
@@ -171,6 +176,11 @@ export function CatalogSection({
                 product.originalPrice > product.price
                   ? Math.round(((product.originalPrice - product.price) / product.originalPrice) * 100)
                   : 0;
+              const matchingItems = cartItems.filter((item) => item.productId === product.id);
+              const inBagQty = matchingItems.reduce((sum, item) => sum + item.quantity, 0);
+              const quickAddLineId = `${product.id}__${product.packOptions[0]?.id ?? 'std'}__std`;
+              const quickAddItem = matchingItems.find((item) => item.lineId === quickAddLineId);
+              const decrementTarget = quickAddItem ?? matchingItems[matchingItems.length - 1];
 
               return (
                 <article
@@ -249,18 +259,56 @@ export function CatalogSection({
                         </p>
                       </div>
 
-                      <button
-                        type="button"
-                        onClick={() =>
-                          product.isCustomizableBox
-                            ? onSelectProduct(product)
-                            : onQuickAdd(product)
-                        }
-                        className="inline-flex items-center gap-1.5 px-4 py-2.5 min-h-[40px] rounded-lg bg-[#171918] text-white text-xs font-semibold hover:bg-[#007A6E] active:scale-[0.98] transition-all whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#007A6E]"
-                      >
-                        <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-                        <span>{product.isCustomizableBox ? 'Customize' : 'Add to Bag'}</span>
-                      </button>
+                      {!product.isCustomizableBox && inBagQty > 0 && decrementTarget ? (
+                        <div
+                          className="inline-flex items-center rounded-lg bg-[#007A6E] text-white min-h-[40px] shrink-0 overflow-hidden shadow-xs"
+                          aria-label={`${product.shortName} quantity in bag: ${inBagQty}`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => onUpdateQuantity(decrementTarget.lineId, -1)}
+                            aria-label={`Decrease ${product.shortName} quantity`}
+                            className="px-2.5 min-h-[40px] inline-flex items-center justify-center hover:bg-[#00635A] active:scale-95 transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-inset focus-visible:outline-white"
+                          >
+                            <Minus className="w-3.5 h-3.5" aria-hidden="true" />
+                          </button>
+                          <span className="px-2 text-xs font-semibold tabular-nums whitespace-nowrap select-none">
+                            +{inBagQty} Added
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => onQuickAdd(product)}
+                            disabled={inBagQty >= 50}
+                            aria-label={`Add one more ${product.shortName}`}
+                            className="px-2.5 min-h-[40px] inline-flex items-center justify-center hover:bg-[#00635A] active:scale-95 disabled:opacity-50 transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-inset focus-visible:outline-white"
+                          >
+                            <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            product.isCustomizableBox
+                              ? onSelectProduct(product)
+                              : onQuickAdd(product)
+                          }
+                          className={`inline-flex items-center gap-1.5 px-4 py-2.5 min-h-[40px] rounded-lg text-white text-xs font-semibold active:scale-[0.98] transition-all whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#007A6E] ${
+                            product.isCustomizableBox && inBagQty > 0
+                              ? 'bg-[#007A6E] hover:bg-[#00635A]'
+                              : 'bg-[#171918] hover:bg-[#007A6E]'
+                          }`}
+                        >
+                          <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>
+                            {product.isCustomizableBox
+                              ? inBagQty > 0
+                                ? `+${inBagQty} Added · Customize`
+                                : 'Customize'
+                              : 'Add to Bag'}
+                          </span>
+                        </button>
+                      )}
                     </div>
                   </div>
                 </article>

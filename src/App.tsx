@@ -525,8 +525,10 @@ export default function App() {
 
         <CatalogSection
           products={visibleCatalogProducts}
+          cartItems={cartItems}
           onSelectProduct={setSelectedProduct}
           onQuickAdd={handleQuickAdd}
+          onUpdateQuantity={handleUpdateQuantity}
         />
 
         <CraftAndMacrosSection
