@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
 import { Check } from 'lucide-react';
 import { ADMIN_REOPEN_STORAGE_KEY, AdminPortalModal } from './components/AdminPortalModal';
@@ -26,10 +26,14 @@ import {
   type PromoOffer,
 } from './data/products';
 import {
-  DEFAULT_WAREHOUSES,
+  DEFAULT_WAREHOUSE_SETTINGS,
   isValidIndianPinCode,
-  type WarehouseLocation,
+  type WarehouseSettingsConfig,
 } from './lib/deliveryEstimator';
+import {
+  autoDetectIndianPinSilent,
+  detectIndianPinWithGpsFallback,
+} from './lib/locationPinDetector';
 import {
   DEFAULT_PAYMENT_GATEWAY_CONFIG,
   auth,
@@ -63,6 +67,7 @@ import type {
 const CART_STORAGE_KEY = 'snackergy_cart_v1';
 const ORDERS_STORAGE_KEY = 'snackergy_orders_v1';
 const DELIVERY_PIN_STORAGE_KEY = 'snackergy_delivery_pin_v1';
+const DELIVERY_PIN_SOURCE_KEY = 'snackergy_delivery_pin_source_v1';
 const CUSTOMER_SHIPPING_PREFIX = 'snackergy_shipping_v1_';
 
 function readStorage<T>(key: string, fallback: T): T {
@@ -86,11 +91,30 @@ export default function App() {
   const [paymentGatewayConfig, setPaymentGatewayConfig] = useState<PaymentGatewayConfig>(
     DEFAULT_PAYMENT_GATEWAY_CONFIG
   );
-  const [warehouses, setWarehouses] = useState<WarehouseLocation[]>(DEFAULT_WAREHOUSES);
+  const [warehouseSettings, setWarehouseSettings] = useState<WarehouseSettingsConfig>(
+    DEFAULT_WAREHOUSE_SETTINGS
+  );
+  const warehouses = warehouseSettings.warehouses;
+  const crossWhFallback = warehouseSettings.crossWhFallback;
   const [deliveryPinCode, setDeliveryPinCode] = useState<string>(() => {
     const stored = readStorage<string>(DELIVERY_PIN_STORAGE_KEY, '');
     return isValidIndianPinCode(stored) ? stored : '';
   });
+  const [pinDetectionSource, setPinDetectionSource] = useState<
+    'auto-gps' | 'auto-ip' | 'manual' | 'profile' | null
+  >(() => {
+    const storedPin = readStorage<string>(DELIVERY_PIN_STORAGE_KEY, '');
+    if (!isValidIndianPinCode(storedPin)) return null;
+    return readStorage<'auto-gps' | 'auto-ip' | 'manual' | 'profile' | null>(
+      DELIVERY_PIN_SOURCE_KEY,
+      'manual'
+    );
+  });
+  const [pinDetecting, setPinDetecting] = useState(false);
+  const manualPinLockRef = useRef<boolean>(
+    isValidIndianPinCode(readStorage<string>(DELIVERY_PIN_STORAGE_KEY, '')) &&
+      readStorage<string | null>(DELIVERY_PIN_SOURCE_KEY, 'manual') === 'manual'
+  );
   const [promoCode, setPromoCode] = useState<string | null>(null);
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
   const [cartOpen, setCartOpen] = useState(false);
@@ -161,8 +185,8 @@ export default function App() {
       if (paymentRes.status === 'fulfilled') {
         setPaymentGatewayConfig(paymentRes.value);
       }
-      if (warehousesRes.status === 'fulfilled' && warehousesRes.value.length > 0) {
-        setWarehouses(warehousesRes.value);
+      if (warehousesRes.status === 'fulfilled' && warehousesRes.value.warehouses.length > 0) {
+        setWarehouseSettings(warehousesRes.value);
       }
     };
     void loadStorefrontConfig();
@@ -171,16 +195,81 @@ export default function App() {
     };
   }, []);
 
-  const handleChangeDeliveryPinCode = useCallback((pin: string) => {
-    const cleaned = pin.replace(/\D/g, '').slice(0, 6);
-    if (!isValidIndianPinCode(cleaned)) return;
-    setDeliveryPinCode(cleaned);
+  const applyDeliveryPinCode = useCallback(
+    (pin: string, source: 'auto-gps' | 'auto-ip' | 'manual' | 'profile') => {
+      const cleaned = pin.replace(/\D/g, '').slice(0, 6);
+      if (!isValidIndianPinCode(cleaned)) return;
+      if (source === 'manual' || source === 'profile') {
+        manualPinLockRef.current = true;
+      }
+      setDeliveryPinCode(cleaned);
+      setPinDetectionSource(source);
+      try {
+        window.localStorage.setItem(DELIVERY_PIN_STORAGE_KEY, JSON.stringify(cleaned));
+        window.localStorage.setItem(DELIVERY_PIN_SOURCE_KEY, JSON.stringify(source));
+      } catch {
+        // ignore storage errors
+      }
+    },
+    []
+  );
+
+  const handleChangeDeliveryPinCode = useCallback(
+    (pin: string) => {
+      applyDeliveryPinCode(pin, 'manual');
+    },
+    [applyDeliveryPinCode]
+  );
+
+  // Silent auto-detect location PIN on page load (no typing or permission popup needed)
+  useEffect(() => {
+    if (manualPinLockRef.current) return;
+    let cancelled = false;
+    setPinDetecting(true);
+
+    const runAutoDetect = async () => {
+      try {
+        const detected = await autoDetectIndianPinSilent();
+        if (cancelled || manualPinLockRef.current) return;
+        if (detected && isValidIndianPinCode(detected.pinCode)) {
+          applyDeliveryPinCode(
+            detected.pinCode,
+            detected.source === 'gps' ? 'auto-gps' : 'auto-ip'
+          );
+        }
+      } finally {
+        if (!cancelled) {
+          setPinDetecting(false);
+        }
+      }
+    };
+
+    void runAutoDetect();
+    return () => {
+      cancelled = true;
+    };
+  }, [applyDeliveryPinCode]);
+
+  const handleDetectLocationPin = useCallback(async () => {
+    setPinDetecting(true);
     try {
-      window.localStorage.setItem(DELIVERY_PIN_STORAGE_KEY, JSON.stringify(cleaned));
-    } catch {
-      // ignore storage errors
+      const detected = await detectIndianPinWithGpsFallback();
+      if (detected && isValidIndianPinCode(detected.pinCode)) {
+        manualPinLockRef.current = true;
+        applyDeliveryPinCode(
+          detected.pinCode,
+          detected.source === 'gps' ? 'auto-gps' : 'auto-ip'
+        );
+        setToastMessage(
+          `Location PIN detected: ${detected.pinCode}${detected.city ? ` (${detected.city})` : ''}`
+        );
+      } else {
+        setToastMessage('Could not auto-detect an Indian PIN code. Please enter your 6-digit PIN.');
+      }
+    } finally {
+      setPinDetecting(false);
     }
-  }, []);
+  }, [applyDeliveryPinCode]);
 
   // Load persisted Firestore + local customer profile & orders once authenticated (keyed strictly by userId to avoid race cancellations)
   const userId = user?.uid ?? null;
@@ -219,7 +308,7 @@ export default function App() {
     if (immediateLocalShipping) {
       setSavedCustomerShipping(immediateLocalShipping);
       if (isValidIndianPinCode(immediateLocalShipping.pinCode)) {
-        handleChangeDeliveryPinCode(immediateLocalShipping.pinCode);
+        applyDeliveryPinCode(immediateLocalShipping.pinCode, 'profile');
       }
     }
 
@@ -294,7 +383,7 @@ export default function App() {
             // ignore storage errors
           }
           if (isValidIndianPinCode(resolvedShipping.pinCode)) {
-            handleChangeDeliveryPinCode(resolvedShipping.pinCode);
+            applyDeliveryPinCode(resolvedShipping.pinCode, 'profile');
           }
         }
       } finally {
@@ -308,7 +397,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [authReady, userId, handleChangeDeliveryPinCode]);
+  }, [authReady, userId, applyDeliveryPinCode]);
 
   // Automatically apply 20% off (WELCOME20) for newly registered customers on their first order
   useEffect(() => {
@@ -635,10 +724,10 @@ export default function App() {
     setToastMessage('Payment gateway settings updated');
   };
 
-  const handleSaveWarehouses = async (nextWarehouses: WarehouseLocation[]) => {
-    const saved = await saveWarehousesConfigAdmin(nextWarehouses);
-    setWarehouses(saved);
-    setToastMessage('Warehouse (WH) PIN codes updated');
+  const handleSaveWarehouseSettings = async (nextSettings: WarehouseSettingsConfig) => {
+    const saved = await saveWarehousesConfigAdmin(nextSettings);
+    setWarehouseSettings(saved);
+    setToastMessage('Warehouse (WH) PIN & item availability updated');
   };
 
   const scrollToShop = () => {
@@ -663,8 +752,12 @@ export default function App() {
           products={visibleCatalogProducts}
           cartItems={cartItems}
           warehouses={warehouses}
+          crossWhFallback={crossWhFallback}
           deliveryPinCode={deliveryPinCode}
+          pinDetecting={pinDetecting}
+          pinDetectionSource={pinDetectionSource}
           onChangeDeliveryPinCode={handleChangeDeliveryPinCode}
+          onDetectLocationPin={handleDetectLocationPin}
           onSelectProduct={setSelectedProduct}
           onQuickAdd={handleQuickAdd}
           onUpdateQuantity={handleUpdateQuantity}
@@ -705,8 +798,11 @@ export default function App() {
         product={selectedProduct}
         flavorOptions={singleBarFlavors}
         warehouses={warehouses}
+        crossWhFallback={crossWhFallback}
         deliveryPinCode={deliveryPinCode}
+        pinDetecting={pinDetecting}
         onChangeDeliveryPinCode={handleChangeDeliveryPinCode}
+        onDetectLocationPin={handleDetectLocationPin}
         onClose={() => setSelectedProduct(null)}
         onAddToCart={handleAddToCart}
       />
@@ -716,10 +812,12 @@ export default function App() {
         isOpen={cartOpen}
         isAuthModalOpen={authModalOpen}
         items={cartItems}
+        catalogProducts={catalogProducts}
         promoCode={promoCode}
         promoOffers={promoOffers}
         paymentGatewayConfig={paymentGatewayConfig}
         warehouses={warehouses}
+        crossWhFallback={crossWhFallback}
         deliveryPinCode={deliveryPinCode}
         onChangeDeliveryPinCode={handleChangeDeliveryPinCode}
         isNewCustomer={isNewCustomer}
@@ -776,13 +874,13 @@ export default function App() {
         catalogProducts={catalogProducts}
         promoOffers={promoOffers}
         paymentGatewayConfig={paymentGatewayConfig}
-        warehouses={warehouses}
+        warehouseSettings={warehouseSettings}
         onSaveCatalogProduct={handleSaveCatalogProduct}
         onDeleteOrResetCatalogProduct={handleDeleteOrResetCatalogProduct}
         onSavePromoOffer={handleSavePromoOffer}
         onDeletePromoOffer={handleDeletePromoOffer}
         onSavePaymentGatewayConfig={handleSavePaymentGatewayConfig}
-        onSaveWarehouses={handleSaveWarehouses}
+        onSaveWarehouseSettings={handleSaveWarehouseSettings}
         onClose={() => setAdminOpen(false)}
         onOpenInvoice={setInvoiceOrder}
         onOrderStatusChanged={(orderId: string, status: OrderStatus) => {

@@ -40,8 +40,10 @@ import type {
 } from '../types/cart';
 import {
   DEFAULT_WAREHOUSES,
+  DEFAULT_WAREHOUSE_SETTINGS,
   isValidIndianPinCode,
   type WarehouseLocation,
+  type WarehouseSettingsConfig,
 } from './deliveryEstimator';
 
 export const ADMIN_EMAIL = 'vikasuikey123@gmail.com';
@@ -1113,14 +1115,31 @@ export async function deletePromoOfferAdmin(code: string): Promise<void> {
   }
 }
 
-export async function fetchWarehousesConfig(): Promise<WarehouseLocation[]> {
+function sanitizeInventoryMap(raw: unknown): Record<string, number> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const result: Record<string, number> = {};
+  let count = 0;
+  for (const [key, val] of Object.entries(raw as Record<string, unknown>)) {
+    if (count >= 100) break;
+    const cleanKey = key.trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 100);
+    if (!cleanKey) continue;
+    const num = Number(val);
+    if (Number.isFinite(num)) {
+      result[cleanKey] = Math.max(0, Math.min(100000, Math.round(num)));
+      count += 1;
+    }
+  }
+  return result;
+}
+
+export async function fetchWarehousesConfig(): Promise<WarehouseSettingsConfig> {
   const path = 'adminSettings/warehouses';
   try {
     const snap = await getDoc(doc(db, 'adminSettings', 'warehouses'));
-    if (!snap.exists()) return DEFAULT_WAREHOUSES;
+    if (!snap.exists()) return DEFAULT_WAREHOUSE_SETTINGS;
     const data = snap.data() as Record<string, unknown>;
     if (!Array.isArray(data.warehouses) || data.warehouses.length === 0) {
-      return DEFAULT_WAREHOUSES;
+      return DEFAULT_WAREHOUSE_SETTINGS;
     }
     const parsed: WarehouseLocation[] = data.warehouses
       .slice(0, 20)
@@ -1137,21 +1156,32 @@ export async function fetchWarehousesConfig(): Promise<WarehouseLocation[]> {
           pinCode: pin,
           cutoffHour: Math.max(0, Math.min(23, Math.round(Number(raw.cutoffHour ?? 18)))),
           active: raw.active !== false,
+          inventory: sanitizeInventoryMap(raw.inventory),
         };
       })
       .filter((wh) => isValidIndianPinCode(wh.pinCode));
 
-    return parsed.length > 0 ? parsed : DEFAULT_WAREHOUSES;
+    const resolvedFallback =
+      data.routingMode === 'strict-nearest'
+        ? false
+        : data.routingMode === 'auto-fallback'
+          ? true
+          : true;
+
+    return {
+      warehouses: parsed.length > 0 ? parsed : DEFAULT_WAREHOUSES,
+      crossWhFallback: resolvedFallback,
+    };
   } catch {
-    return DEFAULT_WAREHOUSES;
+    return DEFAULT_WAREHOUSE_SETTINGS;
   }
 }
 
 export async function saveWarehousesConfigAdmin(
-  warehouses: WarehouseLocation[]
-): Promise<WarehouseLocation[]> {
+  settings: WarehouseSettingsConfig
+): Promise<WarehouseSettingsConfig> {
   const path = 'adminSettings/warehouses';
-  const cleaned: WarehouseLocation[] = warehouses
+  const cleaned: WarehouseLocation[] = settings.warehouses
     .slice(0, 20)
     .map((wh, idx) => ({
       id:
@@ -1164,6 +1194,7 @@ export async function saveWarehousesConfigAdmin(
       pinCode: wh.pinCode.replace(/\D/g, '').slice(0, 6),
       cutoffHour: Math.max(0, Math.min(23, Math.round(Number(wh.cutoffHour) || 18))),
       active: Boolean(wh.active),
+      inventory: sanitizeInventoryMap(wh.inventory),
     }))
     .filter((wh) => isValidIndianPinCode(wh.pinCode));
 
@@ -1171,12 +1202,19 @@ export async function saveWarehousesConfigAdmin(
     throw new Error('At least one valid 6-digit warehouse PIN code is required.');
   }
 
+  const nextConfig: WarehouseSettingsConfig = {
+    warehouses: cleaned,
+    crossWhFallback: Boolean(settings.crossWhFallback),
+  };
+
   try {
     await setDoc(doc(db, 'adminSettings', 'warehouses'), {
-      warehouses: cleaned,
+      warehouses: nextConfig.warehouses,
+      crossWhFallback: nextConfig.crossWhFallback,
+      routingMode: nextConfig.crossWhFallback ? 'auto-fallback' : 'strict-nearest',
       updatedAt: serverTimestamp(),
     });
-    return cleaned;
+    return nextConfig;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }

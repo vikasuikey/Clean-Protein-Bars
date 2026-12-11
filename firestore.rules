@@ -249,22 +249,25 @@ service cloud.firestore {
     function isValidWarehouseItem(wh) {
       return wh is map
         && wh.keys().hasAll(['id', 'name', 'city', 'pinCode', 'cutoffHour', 'active'])
-        && wh.keys().hasOnly(['id', 'name', 'city', 'pinCode', 'cutoffHour', 'active'])
+        && wh.keys().hasOnly(['id', 'name', 'city', 'pinCode', 'cutoffHour', 'active', 'inventory'])
         && wh.id is string && wh.id.size() >= 1 && wh.id.size() <= 60 && wh.id.matches('^[a-zA-Z0-9_\\-]+$')
         && wh.name is string && wh.name.size() >= 1 && wh.name.size() <= 80
         && wh.city is string && wh.city.size() >= 1 && wh.city.size() <= 60
         && wh.pinCode is string && wh.pinCode.size() == 6 && wh.pinCode.matches('^[0-9]{6}$')
         && wh.cutoffHour is int && wh.cutoffHour >= 0 && wh.cutoffHour <= 23
-        && wh.active is bool;
+        && wh.active is bool
+        && (!('inventory' in wh) || (wh.inventory is map && wh.inventory.size() <= 100));
     }
 
     function isValidWarehouseSetting(data) {
       return data.keys().hasAll(['warehouses', 'updatedAt'])
-        && data.keys().hasOnly(['warehouses', 'updatedAt'])
+        && data.keys().hasOnly(['warehouses', 'crossWhFallback', 'routingMode', 'updatedAt'])
         && data.warehouses is list
         && data.warehouses.size() >= 1
         && data.warehouses.size() <= 20
         && isValidWarehouseItem(data.warehouses[0])
+        && (!('crossWhFallback' in data) || data.crossWhFallback is bool)
+        && (!('routingMode' in data) || (data.routingMode is string && data.routingMode in ['auto-fallback', 'strict-nearest']))
         && data.updatedAt == request.time;
     }
 

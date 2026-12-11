@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Check, MapPin, Minus, Plus, Star, Truck, X } from 'lucide-react';
+import { Check, LocateFixed, MapPin, Minus, Plus, Star, Truck, X } from 'lucide-react';
 import { formatINR, type PackOption, type Product } from '../data/products';
 import {
-  estimateDeliveryForPin,
+  formatWarehouseRankLabel,
   isValidIndianPinCode,
+  resolveProductAvailabilityForPin,
   type WarehouseLocation,
 } from '../lib/deliveryEstimator';
 import { ProductArtwork } from './ProductArtwork';
@@ -12,8 +13,11 @@ interface ProductDetailModalProps {
   product: Product | null;
   flavorOptions: Product[];
   warehouses: WarehouseLocation[];
+  crossWhFallback: boolean;
   deliveryPinCode: string;
+  pinDetecting: boolean;
   onChangeDeliveryPinCode: (pin: string) => void;
+  onDetectLocationPin: () => void;
   onClose: () => void;
   onAddToCart: (params: {
     product: Product;
@@ -31,8 +35,11 @@ export function ProductDetailModal({
   product,
   flavorOptions,
   warehouses,
+  crossWhFallback,
   deliveryPinCode,
+  pinDetecting,
   onChangeDeliveryPinCode,
+  onDetectLocationPin,
   onClose,
   onAddToCart,
 }: ProductDetailModalProps) {
@@ -46,10 +53,14 @@ export function ProductDetailModal({
     setPinDraft(deliveryPinCode);
   }, [deliveryPinCode]);
 
-  const deliveryEta = useMemo(
-    () => estimateDeliveryForPin(deliveryPinCode, warehouses),
-    [deliveryPinCode, warehouses]
+  const availability = useMemo(
+    () =>
+      product
+        ? resolveProductAvailabilityForPin(product, deliveryPinCode, warehouses, crossWhFallback)
+        : null,
+    [product, deliveryPinCode, warehouses, crossWhFallback]
   );
+  const deliveryEta = availability?.servingEstimate ?? null;
 
   const buildBalancedMix = (flavors: Product[]): Record<string, number> => {
     const mix: Record<string, number> = {};
@@ -178,7 +189,17 @@ export function ProductDetailModal({
               {product.rating.toFixed(1)} ({product.reviewCount} reviews)
             </span>
             <span aria-hidden="true">·</span>
-            <span className="text-[#007A6E] font-medium">In Stock</span>
+            <span
+              className={`font-medium ${
+                availability && !availability.available ? 'text-[#B91C1C]' : 'text-[#007A6E]'
+              }`}
+            >
+              {availability && !availability.available
+                ? 'Out of Stock'
+                : availability?.routedFromAlternateWh
+                  ? `In Stock (${formatWarehouseRankLabel(availability.fulfillmentRank)})`
+                  : 'In Stock'}
+            </span>
           </div>
 
           <h2
@@ -347,56 +368,142 @@ export function ProductDetailModal({
             <button
               type="button"
               onClick={handleAdd}
-              disabled={!isCustomBoxValid}
+              disabled={!isCustomBoxValid || (availability !== null && !availability.available)}
               className="flex-1 h-12 px-6 rounded-lg bg-[#007A6E] text-white text-sm font-semibold hover:bg-[#00635A] disabled:bg-[#9CA3AF] active:scale-[0.99] transition-all whitespace-nowrap cursor-pointer disabled:cursor-not-allowed"
             >
-              {isCustomBoxValid
-                ? `Add to Bag — ${formatINR(selectedPack.price * quantity)}`
-                : `Select ${CUSTOM_BOX_TARGET - totalCustomBars} more bars`}
+              {availability && !availability.available
+                ? deliveryPinCode
+                  ? `Unavailable for PIN ${deliveryPinCode}`
+                  : 'Currently Out of Stock'
+                : isCustomBoxValid
+                  ? `Add to Bag — ${formatINR(selectedPack.price * quantity)}`
+                  : `Select ${CUSTOM_BOX_TARGET - totalCustomBars} more bars`}
             </button>
           </div>
 
-          {/* Live PIN Delivery Estimator (Days & Hours against nearest WH PIN) */}
-          <div className="mt-4 p-3.5 rounded-xl bg-white border border-[#171918]/10 space-y-2.5">
+          {/* Live PIN Delivery Estimator & WH Stock Availability */}
+          <div
+            className={`mt-4 p-3.5 rounded-xl border space-y-2.5 ${
+              availability && !availability.available
+                ? 'bg-[#FEF2F2] border-[#FECACA]'
+                : 'bg-white border-[#171918]/10'
+            }`}
+          >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-xs font-semibold text-[#171918]">
-                <Truck className="w-4 h-4 text-[#007A6E] shrink-0" aria-hidden="true" />
-                <span>
-                  {deliveryEta
-                    ? `Delivery in ${deliveryEta.formattedEta} (${deliveryEta.expectedDateLabel})`
-                    : 'Check delivery time by PIN code'}
-                </span>
-              </div>
-              <div className="relative flex items-center">
-                <MapPin
-                  className="w-3 h-3 text-[#5C6360] absolute left-2.5 pointer-events-none"
+                <Truck
+                  className={`w-4 h-4 shrink-0 ${
+                    availability && !availability.available ? 'text-[#B91C1C]' : 'text-[#007A6E]'
+                  }`}
                   aria-hidden="true"
                 />
-                <input
-                  type="text"
-                  inputMode="numeric"
-                  maxLength={6}
-                  value={pinDraft}
-                  onChange={(e) => {
-                    const next = e.target.value.replace(/\D/g, '').slice(0, 6);
-                    setPinDraft(next);
-                    if (isValidIndianPinCode(next)) {
-                      onChangeDeliveryPinCode(next);
-                    }
-                  }}
-                  placeholder="6-digit PIN"
-                  aria-label="Check delivery PIN code"
-                  className="w-32 pl-7 pr-2.5 py-1.5 text-xs font-mono bg-[#FAF9F6] border border-[#171918]/15 rounded-lg text-[#171918] placeholder:font-sans focus:outline-none focus:border-[#007A6E]"
-                />
+                <span>
+                  {availability && !availability.available
+                    ? crossWhFallback
+                      ? 'Out of stock across all active warehouses'
+                      : availability.nearestEstimate
+                        ? `Out of stock at ${availability.nearestEstimate.nearestWarehouse.city} WH (${availability.nearestEstimate.nearestWarehouse.pinCode})`
+                        : 'Currently out of stock at active warehouse'
+                    : deliveryEta
+                      ? availability?.routedFromAlternateWh
+                        ? `${formatWarehouseRankLabel(availability.fulfillmentRank)} · ${deliveryEta.formattedEta} (${deliveryEta.expectedDateLabel})`
+                        : `Earliest Delivery · ${deliveryEta.formattedEta} (${deliveryEta.expectedDateLabel})`
+                      : 'Check availability & delivery time by PIN'}
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <div className="relative flex items-center">
+                  <MapPin
+                    className="w-3 h-3 text-[#5C6360] absolute left-2.5 pointer-events-none"
+                    aria-hidden="true"
+                  />
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={6}
+                    value={pinDraft}
+                    onChange={(e) => {
+                      const next = e.target.value.replace(/\D/g, '').slice(0, 6);
+                      setPinDraft(next);
+                      if (isValidIndianPinCode(next)) {
+                        onChangeDeliveryPinCode(next);
+                      }
+                    }}
+                    placeholder="6-digit PIN"
+                    aria-label="Check delivery PIN code"
+                    className="w-28 pl-7 pr-2 py-1.5 text-xs font-mono bg-[#FAF9F6] border border-[#171918]/15 rounded-lg text-[#171918] placeholder:font-sans focus:outline-none focus:border-[#007A6E]"
+                  />
+                </div>
+                <button
+                  type="button"
+                  disabled={pinDetecting}
+                  onClick={onDetectLocationPin}
+                  aria-label="Auto-detect my location PIN code"
+                  title="Auto-detect location PIN"
+                  className="p-1.5 rounded-lg border border-[#007A6E]/35 bg-white text-[#007A6E] hover:bg-[#007A6E]/5 disabled:opacity-60 transition-colors cursor-pointer"
+                >
+                  <LocateFixed
+                    className={`w-3.5 h-3.5 ${pinDetecting ? 'animate-spin' : ''}`}
+                    aria-hidden="true"
+                  />
+                </button>
               </div>
             </div>
-            {deliveryEta && (
+            {availability?.available && deliveryEta && (
               <p className="text-[11px] text-[#5C6360]">
-                From <strong className="text-[#171918]">{deliveryEta.nearestWarehouse.name}</strong>{' '}
-                (WH <span className="font-mono">{deliveryEta.nearestWarehouse.pinCode}</span>)
+                {availability.routedFromAlternateWh && availability.nearestEstimate ? (
+                  <>
+                    Out of stock at nearest WH{' '}
+                    <span className="font-mono">
+                      {availability.nearestEstimate.nearestWarehouse.pinCode}
+                    </span>{' '}
+                    — shipping from{' '}
+                  </>
+                ) : (
+                  'From '
+                )}
+                <strong className="text-[#171918]">{deliveryEta.nearestWarehouse.name}</strong> (WH{' '}
+                <span className="font-mono">{deliveryEta.nearestWarehouse.pinCode}</span>)
                 {deliveryEta.distanceKm > 0 ? ` · ~${deliveryEta.distanceKm} km` : ' · Hyperlocal'}{' '}
                 · {deliveryEta.zoneLabel}
+                {availability.stockCount <= 5 && (
+                  <span className="text-[#B45309] font-semibold">
+                    {' '}
+                    · Only {availability.stockCount} left in stock
+                  </span>
+                )}
               </p>
+            )}
+            {availability && availability.rankedOptions.length > 1 && (
+              <div className="pt-2 border-t border-[#171918]/8 space-y-1">
+                {availability.rankedOptions.slice(0, 3).map((opt) => (
+                  <div
+                    key={opt.warehouse.id}
+                    className="flex items-center justify-between gap-2 text-[11px]"
+                  >
+                    <span className="truncate text-[#4A504D]">
+                      <span className="font-mono text-[#171918]">#{opt.rank}</span>{' '}
+                      {opt.warehouse.city} WH{' '}
+                      <span className="font-mono">{opt.warehouse.pinCode}</span>
+                    </span>
+                    <span
+                      className={`font-medium whitespace-nowrap tabular-nums ${
+                        opt.selected
+                          ? 'text-[#007A6E] font-semibold'
+                          : opt.stock === 0
+                            ? 'text-[#B91C1C]'
+                            : 'text-[#5C6360]'
+                      }`}
+                    >
+                      {opt.stock === 0
+                        ? 'Out of stock'
+                        : opt.selected
+                          ? `${opt.estimate.formattedEta} · Selected`
+                          : opt.estimate.formattedEta}
+                    </span>
+                  </div>
+                ))}
+              </div>
             )}
           </div>
 

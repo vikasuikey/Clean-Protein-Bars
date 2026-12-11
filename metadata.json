@@ -1,6 +1,6 @@
 {
   "name": "Snackergy — Clean Protein Bars",
   "description": "Small-batch protein and energy bars crafted in India with 20g clean protein, roasted nuts, dates, and zero artificial sweeteners.",
-  "requestFramePermissions": [],
+  "requestFramePermissions": ["geolocation"],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

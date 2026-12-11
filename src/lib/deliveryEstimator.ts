@@ -5,6 +5,14 @@ export interface WarehouseLocation {
   pinCode: string;
   cutoffHour: number; // 0-23 IST dispatch cutoff
   active: boolean;
+  /** Optional per-product stock overrides at this WH (productId -> units; 0 = Out of Stock at this WH). Missing key uses product catalog stock. */
+  inventory?: Record<string, number>;
+}
+
+export interface WarehouseSettingsConfig {
+  warehouses: WarehouseLocation[];
+  /** When true (default), if an item is out of stock at the nearest WH, automatically fulfills from the next-nearest active WH that has stock. When false, strictly enforces nearest-WH stock only. */
+  crossWhFallback: boolean;
 }
 
 export interface DeliveryEstimate {
@@ -21,6 +29,33 @@ export interface DeliveryEstimate {
   zoneLabel: string; // e.g., "Hyperlocal Express" | "Same-City Express" | "Regional Fast" | "Pan-India Express"
 }
 
+export interface RankedWarehouseOption {
+  warehouse: WarehouseLocation;
+  estimate: DeliveryEstimate;
+  stock: number;
+  rank: number; // 1 = earliest/nearest, 2 = 2nd nearest, etc.
+  selected: boolean;
+}
+
+export interface ProductAvailabilityResult {
+  available: boolean;
+  inNearestWh: boolean;
+  routedFromAlternateWh: boolean;
+  /** 1 = earliest/nearest WH, 2 = 2nd nearest WH, 3 = 3rd nearest WH, etc. Null if unavailable or no PIN entered. */
+  fulfillmentRank: number | null;
+  stockCount: number;
+  servingEstimate: DeliveryEstimate | null;
+  nearestEstimate: DeliveryEstimate | null;
+  rankedOptions: RankedWarehouseOption[];
+}
+
+export function formatWarehouseRankLabel(rank: number | null): string {
+  if (!rank || rank <= 1) return 'Earliest WH';
+  if (rank === 2) return '2nd nearest WH';
+  if (rank === 3) return '3rd nearest WH';
+  return `${rank}th nearest WH`;
+}
+
 export const DEFAULT_WAREHOUSES: WarehouseLocation[] = [
   {
     id: 'wh-blr-main',
@@ -29,8 +64,14 @@ export const DEFAULT_WAREHOUSES: WarehouseLocation[] = [
     pinCode: '560038',
     cutoffHour: 18,
     active: true,
+    inventory: {},
   },
 ];
+
+export const DEFAULT_WAREHOUSE_SETTINGS: WarehouseSettingsConfig = {
+  warehouses: DEFAULT_WAREHOUSES,
+  crossWhFallback: true,
+};
 
 interface GeoPinPoint {
   city: string;
@@ -190,6 +231,62 @@ export function resolvePinGeo(pinCode: string): GeoPinPoint | null {
 
 export function inferCityFromPinCode(pinCode: string): string | null {
   return resolvePinGeo(pinCode)?.city ?? null;
+}
+
+export function findNearestIndianPinByCoordsOrCity(
+  lat?: number | null,
+  lng?: number | null,
+  cityName?: string | null
+): { pinCode: string; city: string } | null {
+  // 1. Try direct city name match against major 3-digit metro/city prefixes
+  if (cityName && cityName.trim().length >= 3) {
+    const normalized = cityName.trim().toLowerCase();
+    for (const [prefix3, geo] of Object.entries(PIN_PREFIX_3)) {
+      const geoCity = geo.city.toLowerCase();
+      if (geoCity.includes(normalized) || normalized.includes(geoCity.split('/')[0].trim())) {
+        return { pinCode: `${prefix3}001`, city: geo.city };
+      }
+    }
+  }
+
+  // 2. Fall back to closest geographic centroid within India
+  if (
+    typeof lat === 'number' &&
+    typeof lng === 'number' &&
+    Number.isFinite(lat) &&
+    Number.isFinite(lng) &&
+    lat >= 6 &&
+    lat <= 38 &&
+    lng >= 67 &&
+    lng <= 98
+  ) {
+    let bestPin: string | null = null;
+    let bestCity: string | null = null;
+    let bestDist = Infinity;
+
+    for (const [prefix3, geo] of Object.entries(PIN_PREFIX_3)) {
+      const d = haversineKm(lat, lng, geo.lat, geo.lng);
+      if (d < bestDist) {
+        bestDist = d;
+        bestPin = `${prefix3}001`;
+        bestCity = geo.city;
+      }
+    }
+    for (const [prefix2, geo] of Object.entries(PIN_PREFIX_2)) {
+      const d = haversineKm(lat, lng, geo.lat, geo.lng);
+      if (d < bestDist) {
+        bestDist = d;
+        bestPin = `${prefix2}0001`;
+        bestCity = geo.city;
+      }
+    }
+
+    if (bestPin && bestCity) {
+      return { pinCode: bestPin, city: bestCity };
+    }
+  }
+
+  return null;
 }
 
 function haversineKm(lat1: number, lng1: number, lat2: number, lng2: number): number {
@@ -378,3 +475,193 @@ export function estimateDeliveryForPin(
   }
   return best;
 }
+
+export function getWarehouseProductStock(
+  warehouse: WarehouseLocation,
+  product: { id: string; stock: number }
+): number {
+  if (
+    warehouse.inventory &&
+    Object.prototype.hasOwnProperty.call(warehouse.inventory, product.id)
+  ) {
+    const val = Number(warehouse.inventory[product.id]);
+    return Number.isFinite(val) ? Math.max(0, Math.round(val)) : 0;
+  }
+  return Math.max(0, Math.round(product.stock));
+}
+
+export function resolveProductAvailabilityForPin(
+  product: { id: string; stock: number },
+  rawPinCode: string,
+  warehouses: WarehouseLocation[],
+  crossWhFallback: boolean,
+  now: Date = new Date()
+): ProductAvailabilityResult {
+  const activeWarehouses = warehouses.filter(
+    (wh) => wh.active && isValidIndianPinCode(wh.pinCode)
+  );
+  const pool = activeWarehouses.length > 0 ? activeWarehouses : DEFAULT_WAREHOUSES;
+  const cleanPin = rawPinCode.replace(/\D/g, '');
+
+  // If shopper has not entered a PIN yet, check primary WH first, then next active WH with stock
+  if (!isValidIndianPinCode(cleanPin)) {
+    const primaryStock = getWarehouseProductStock(pool[0], product);
+    if (primaryStock > 0) {
+      return {
+        available: true,
+        inNearestWh: true,
+        routedFromAlternateWh: false,
+        fulfillmentRank: 1,
+        stockCount: primaryStock,
+        servingEstimate: null,
+        nearestEstimate: null,
+        rankedOptions: [],
+      };
+    }
+    if (crossWhFallback) {
+      const altIndex = pool.findIndex((wh) => getWarehouseProductStock(wh, product) > 0);
+      if (altIndex >= 0) {
+        return {
+          available: true,
+          inNearestWh: false,
+          routedFromAlternateWh: true,
+          fulfillmentRank: altIndex + 1,
+          stockCount: getWarehouseProductStock(pool[altIndex], product),
+          servingEstimate: null,
+          nearestEstimate: null,
+          rankedOptions: [],
+        };
+      }
+    }
+    return {
+      available: false,
+      inNearestWh: false,
+      routedFromAlternateWh: false,
+      fulfillmentRank: null,
+      stockCount: 0,
+      servingEstimate: null,
+      nearestEstimate: null,
+      rankedOptions: [],
+    };
+  }
+
+  // Sort all active WHs by earliest delivery (lowest totalHours), then shortest distance
+  const ranked = pool
+    .map((wh) => ({
+      wh,
+      estimate: estimateSingleWarehouse(cleanPin, wh, now),
+      stock: getWarehouseProductStock(wh, product),
+    }))
+    .sort(
+      (a, b) =>
+        a.estimate.totalHours - b.estimate.totalHours ||
+        a.estimate.distanceKm - b.estimate.distanceKm
+    );
+
+  const nearest = ranked[0];
+  let selectedIndex = -1;
+  if (nearest.stock > 0) {
+    selectedIndex = 0;
+  } else if (crossWhFallback) {
+    selectedIndex = ranked.findIndex((entry) => entry.stock > 0);
+  }
+
+  const rankedOptions: RankedWarehouseOption[] = ranked.map((entry, idx) => ({
+    warehouse: entry.wh,
+    estimate: entry.estimate,
+    stock: entry.stock,
+    rank: idx + 1,
+    selected: idx === selectedIndex,
+  }));
+
+  if (selectedIndex >= 0) {
+    const chosen = ranked[selectedIndex];
+    return {
+      available: true,
+      inNearestWh: selectedIndex === 0,
+      routedFromAlternateWh: selectedIndex > 0,
+      fulfillmentRank: selectedIndex + 1,
+      stockCount: chosen.stock,
+      servingEstimate: chosen.estimate,
+      nearestEstimate: nearest.estimate,
+      rankedOptions,
+    };
+  }
+
+  return {
+    available: false,
+    inNearestWh: false,
+    routedFromAlternateWh: false,
+    fulfillmentRank: null,
+    stockCount: 0,
+    servingEstimate: null,
+    nearestEstimate: nearest.estimate,
+    rankedOptions,
+  };
+}
+
+export interface CartDeliverySummary {
+  estimate: DeliveryEstimate;
+  fulfillingWarehouses: WarehouseLocation[];
+  usesAlternateWh: boolean;
+}
+
+export function estimateCartDeliveryForPin(
+  productsInCart: { id: string; stock: number }[],
+  rawPinCode: string,
+  warehouses: WarehouseLocation[],
+  crossWhFallback: boolean,
+  now: Date = new Date()
+): CartDeliverySummary | null {
+  const baseNearest = estimateDeliveryForPin(rawPinCode, warehouses, now);
+  if (!baseNearest) return null;
+  if (productsInCart.length === 0) {
+    return {
+      estimate: baseNearest,
+      fulfillingWarehouses: [baseNearest.nearestWarehouse],
+      usesAlternateWh: false,
+    };
+  }
+
+  let slowestEstimate: DeliveryEstimate | null = null;
+  let usesAlternateWh = false;
+  const whMap = new Map<string, WarehouseLocation>();
+
+  for (const prod of productsInCart) {
+    const avail = resolveProductAvailabilityForPin(
+      prod,
+      rawPinCode,
+      warehouses,
+      crossWhFallback,
+      now
+    );
+    if (avail.available && avail.servingEstimate) {
+      whMap.set(avail.servingEstimate.nearestWarehouse.id, avail.servingEstimate.nearestWarehouse);
+      if (avail.routedFromAlternateWh) {
+        usesAlternateWh = true;
+      }
+      if (
+        !slowestEstimate ||
+        avail.servingEstimate.totalHours > slowestEstimate.totalHours
+      ) {
+        slowestEstimate = avail.servingEstimate;
+      }
+    }
+  }
+
+  if (!slowestEstimate) {
+    return {
+      estimate: baseNearest,
+      fulfillingWarehouses: [baseNearest.nearestWarehouse],
+      usesAlternateWh: false,
+    };
+  }
+
+  return {
+    estimate: slowestEstimate,
+    fulfillingWarehouses: Array.from(whMap.values()),
+    usesAlternateWh,
+  };
+}
+
+

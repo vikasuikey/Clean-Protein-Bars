@@ -18,7 +18,7 @@ import {
   X,
 } from 'lucide-react';
 import { formatINR, type Product, type PromoOffer } from '../data/products';
-import type { WarehouseLocation } from '../lib/deliveryEstimator';
+import type { WarehouseSettingsConfig } from '../lib/deliveryEstimator';
 import {
   ADMIN_EMAIL,
   DEFAULT_ADMIN_PIN,
@@ -45,13 +45,13 @@ interface AdminPortalModalProps {
   catalogProducts: Product[];
   promoOffers: PromoOffer[];
   paymentGatewayConfig: PaymentGatewayConfig;
-  warehouses: WarehouseLocation[];
+  warehouseSettings: WarehouseSettingsConfig;
   onSaveCatalogProduct: (product: Product) => Promise<void>;
   onDeleteOrResetCatalogProduct: (product: Product) => Promise<void>;
   onSavePromoOffer: (offer: PromoOffer) => Promise<void>;
   onDeletePromoOffer: (code: string) => Promise<void>;
   onSavePaymentGatewayConfig: (config: PaymentGatewayConfig) => Promise<void>;
-  onSaveWarehouses: (warehouses: WarehouseLocation[]) => Promise<void>;
+  onSaveWarehouseSettings: (settings: WarehouseSettingsConfig) => Promise<void>;
   onClose: () => void;
   onOpenInvoice: (order: OrderRecord) => void;
   onOrderStatusChanged?: (orderId: string, status: OrderStatus) => void;
@@ -91,13 +91,13 @@ export function AdminPortalModal({
   catalogProducts,
   promoOffers,
   paymentGatewayConfig,
-  warehouses,
+  warehouseSettings,
   onSaveCatalogProduct,
   onDeleteOrResetCatalogProduct,
   onSavePromoOffer,
   onDeletePromoOffer,
   onSavePaymentGatewayConfig,
-  onSaveWarehouses,
+  onSaveWarehouseSettings,
   onClose,
   onOpenInvoice,
   onOrderStatusChanged,
@@ -787,7 +787,7 @@ export function AdminPortalModal({
               }`}
             >
               <Warehouse className="w-4 h-4" aria-hidden="true" />
-              <span>WH PINs ({warehouses.filter((w) => w.active).length})</span>
+              <span>WH PINs ({warehouseSettings.warehouses.filter((w) => w.active).length})</span>
             </button>
           </div>
 
@@ -1073,12 +1073,13 @@ export function AdminPortalModal({
               />
             )}
 
-            {/* TAB 6: WAREHOUSE (WH) PIN CODES */}
+            {/* TAB 6: WAREHOUSE (WH) PIN CODES & ITEM AVAILABILITY */}
             {activeTab === 'warehouses' && (
               <AdminWarehousesTab
-                warehouses={warehouses}
+                settings={warehouseSettings}
+                catalogProducts={catalogProducts}
                 isVerifiedAdmin={isVerifiedAdmin}
-                onSaveWarehouses={onSaveWarehouses}
+                onSaveSettings={onSaveWarehouseSettings}
               />
             )}
           </div>

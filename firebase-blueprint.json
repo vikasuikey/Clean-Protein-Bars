@@ -281,12 +281,21 @@
     },
     "WarehouseSetting": {
       "title": "WarehouseSetting",
-      "description": "Publicly readable list of active Snackergy warehouse (WH) PIN codes managed strictly by the verified store admin for delivery time calculation.",
+      "description": "Publicly readable list of active Snackergy warehouse (WH) PIN codes and per-WH item inventory managed strictly by the verified store admin.",
       "type": "object",
       "properties": {
         "warehouses": {
           "type": "array",
-          "description": "Bounded list (1 to 20) of warehouse hubs with id, name, city, 6-digit pinCode, cutoffHour, and active flag."
+          "description": "Bounded list (1 to 20) of warehouse hubs with id, name, city, 6-digit pinCode, cutoffHour, active flag, and optional per-product inventory map."
+        },
+        "crossWhFallback": {
+          "type": "boolean",
+          "description": "When true (default), routes out-of-stock items to the next-nearest active warehouse that has stock."
+        },
+        "routingMode": {
+          "type": "string",
+          "enum": ["auto-fallback", "strict-nearest"],
+          "description": "Explicit warehouse routing policy selected by the store admin."
         },
         "updatedAt": {
           "type": "string",

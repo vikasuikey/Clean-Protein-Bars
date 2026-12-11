@@ -21,12 +21,14 @@ import {
   NEW_CUSTOMER_PROMO_CODE,
   STANDARD_SHIPPING_FEE,
   formatINR,
+  type Product,
   type PromoOffer,
 } from '../data/products';
 import {
-  estimateDeliveryForPin,
+  estimateCartDeliveryForPin,
   inferCityFromPinCode,
   isValidIndianPinCode,
+  resolveProductAvailabilityForPin,
   type WarehouseLocation,
 } from '../lib/deliveryEstimator';
 import {
@@ -48,10 +50,12 @@ interface CartDrawerProps {
   isOpen: boolean;
   isAuthModalOpen: boolean;
   items: CartItem[];
+  catalogProducts: Product[];
   promoCode: string | null;
   promoOffers: PromoOffer[];
   paymentGatewayConfig: PaymentGatewayConfig;
   warehouses: WarehouseLocation[];
+  crossWhFallback: boolean;
   deliveryPinCode: string;
   onChangeDeliveryPinCode: (pin: string) => void;
   isNewCustomer: boolean;
@@ -78,10 +82,12 @@ export function CartDrawer({
   isOpen,
   isAuthModalOpen,
   items,
+  catalogProducts,
   promoCode,
   promoOffers,
   paymentGatewayConfig,
   warehouses,
+  crossWhFallback,
   deliveryPinCode,
   onChangeDeliveryPinCode,
   isNewCustomer,
@@ -251,7 +257,29 @@ export function CartDrawer({
     savedCustomerShipping && !isEditingDelivery
       ? savedCustomerShipping.pinCode
       : shipping.pinCode || deliveryPinCode;
-  const checkoutDeliveryEta = estimateDeliveryForPin(activeCheckoutPin, warehouses);
+  const cartProductsForEta = items
+    .map((item) => catalogProducts.find((p) => p.id === item.productId))
+    .filter((p): p is Product => Boolean(p));
+  const cartDeliverySummary = estimateCartDeliveryForPin(
+    cartProductsForEta,
+    activeCheckoutPin,
+    warehouses,
+    crossWhFallback
+  );
+  const checkoutDeliveryEta = cartDeliverySummary?.estimate ?? null;
+  const unavailableCartItems = isValidIndianPinCode(activeCheckoutPin)
+    ? items.filter((item) => {
+        const prod = catalogProducts.find((p) => p.id === item.productId);
+        if (!prod) return false;
+        const avail = resolveProductAvailabilityForPin(
+          prod,
+          activeCheckoutPin,
+          warehouses,
+          crossWhFallback
+        );
+        return !avail.available;
+      })
+    : [];
 
   const handleProceedToCheckout = () => {
     if (!user) {
@@ -392,6 +420,24 @@ export function CartDrawer({
       savedCustomerShipping && !isEditingDelivery ? savedCustomerShipping : shipping;
     const validated = validateShipping(activeShipping);
     if (!validated) return;
+
+    const blockedItems = items.filter((item) => {
+      const prod = catalogProducts.find((p) => p.id === item.productId);
+      if (!prod) return false;
+      const avail = resolveProductAvailabilityForPin(
+        prod,
+        validated.pinCode,
+        warehouses,
+        crossWhFallback
+      );
+      return !avail.available;
+    });
+    if (blockedItems.length > 0) {
+      setFormError(
+        `${blockedItems.map((i) => i.shortName).join(', ')} is currently out of stock for PIN ${validated.pinCode}. Remove the item or choose another delivery PIN.`
+      );
+      return;
+    }
 
     const randomCode = Math.floor(100000 + Math.random() * 900000);
     const orderId = `SNK-${randomCode}`;
@@ -819,14 +865,16 @@ export function CartDrawer({
                     </p>
                   </div>
 
-                  {checkoutDeliveryEta && (
+                  {checkoutDeliveryEta && cartDeliverySummary && (
                     <div className="pt-2.5 border-t border-[#171918]/8 flex items-center justify-between gap-2 text-[11px]">
                       <span className="inline-flex items-center gap-1.5 font-semibold text-[#007A6E]">
                         <Truck className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                         Delivery in {checkoutDeliveryEta.formattedEta} ({checkoutDeliveryEta.expectedDateLabel})
                       </span>
                       <span className="font-mono text-[#5C6360] shrink-0">
-                        WH {checkoutDeliveryEta.nearestWarehouse.pinCode}
+                        {cartDeliverySummary.fulfillingWarehouses.length > 1
+                          ? `WH ${cartDeliverySummary.fulfillingWarehouses.map((w) => w.pinCode).join(' & ')}`
+                          : `${cartDeliverySummary.usesAlternateWh ? 'Alt ' : ''}WH ${checkoutDeliveryEta.nearestWarehouse.pinCode}`}
                       </span>
                     </div>
                   )}
@@ -962,7 +1010,7 @@ export function CartDrawer({
                     </div>
                   </div>
 
-                  {checkoutDeliveryEta && (
+                  {checkoutDeliveryEta && cartDeliverySummary && (
                     <div className="p-3 rounded-xl bg-[#007A6E]/[0.07] border border-[#007A6E]/20 flex items-center justify-between gap-2 text-xs">
                       <div className="flex items-center gap-2 min-w-0">
                         <Clock className="w-4 h-4 text-[#007A6E] shrink-0" aria-hidden="true" />
@@ -974,8 +1022,9 @@ export function CartDrawer({
                             </span>
                           </p>
                           <p className="text-[11px] text-[#5C6360] truncate">
-                            From {checkoutDeliveryEta.nearestWarehouse.name} (WH{' '}
-                            {checkoutDeliveryEta.nearestWarehouse.pinCode})
+                            {cartDeliverySummary.fulfillingWarehouses.length > 1
+                              ? `Fulfilled from WH ${cartDeliverySummary.fulfillingWarehouses.map((w) => w.pinCode).join(' & ')}`
+                              : `${cartDeliverySummary.usesAlternateWh ? 'Alternate WH: ' : 'From '}${checkoutDeliveryEta.nearestWarehouse.name} (WH ${checkoutDeliveryEta.nearestWarehouse.pinCode})`}
                           </p>
                         </div>
                       </div>
@@ -996,6 +1045,18 @@ export function CartDrawer({
                         ? 'Save Updated Details'
                         : 'Save & Register Customer Details'}
                   </button>
+                </div>
+              )}
+
+              {unavailableCartItems.length > 0 && (
+                <div className="p-3.5 rounded-xl bg-[#FEF2F2] border border-[#FECACA] text-xs text-[#991B1B] space-y-1">
+                  <p className="font-semibold">
+                    Unavailable for PIN <span className="font-mono">{activeCheckoutPin}</span>:
+                  </p>
+                  <p>
+                    {unavailableCartItems.map((i) => i.shortName).join(', ')} is out of stock at the
+                    serving warehouse. Remove it from your bag or update your delivery PIN.
+                  </p>
                 </div>
               )}
 

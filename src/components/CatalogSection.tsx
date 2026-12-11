@@ -1,10 +1,23 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
-import { Clock, MapPin, Minus, Plus, Search, SlidersHorizontal, Star, Truck } from 'lucide-react';
+import {
+  Clock,
+  LocateFixed,
+  MapPin,
+  Minus,
+  Plus,
+  Search,
+  SlidersHorizontal,
+  Star,
+  Truck,
+} from 'lucide-react';
 import { formatINR, type Product, type ProductCategory } from '../data/products';
 import {
   DEFAULT_WAREHOUSES,
   estimateDeliveryForPin,
+  formatWarehouseRankLabel,
+  getWarehouseProductStock,
   isValidIndianPinCode,
+  resolveProductAvailabilityForPin,
   type WarehouseLocation,
 } from '../lib/deliveryEstimator';
 import type { CartItem } from '../types/cart';
@@ -14,8 +27,12 @@ interface CatalogSectionProps {
   products: Product[];
   cartItems: CartItem[];
   warehouses: WarehouseLocation[];
+  crossWhFallback: boolean;
   deliveryPinCode: string;
+  pinDetecting: boolean;
+  pinDetectionSource: 'auto-gps' | 'auto-ip' | 'manual' | 'profile' | null;
   onChangeDeliveryPinCode: (pin: string) => void;
+  onDetectLocationPin: () => void;
   onSelectProduct: (product: Product) => void;
   onQuickAdd: (product: Product) => void;
   onUpdateQuantity: (lineId: string, delta: number) => void;
@@ -35,8 +52,12 @@ export function CatalogSection({
   products,
   cartItems,
   warehouses,
+  crossWhFallback,
   deliveryPinCode,
+  pinDetecting,
+  pinDetectionSource,
   onChangeDeliveryPinCode,
+  onDetectLocationPin,
   onSelectProduct,
   onQuickAdd,
   onUpdateQuantity,
@@ -61,6 +82,45 @@ export function CatalogSection({
     () => estimateDeliveryForPin(deliveryPinCode, warehouses),
     [deliveryPinCode, warehouses]
   );
+
+  // If the nearest WH has zero items in stock and cross-WH fallback is ON, surface the earliest WH that actually has stock
+  const bannerEstimateInfo = useMemo(() => {
+    if (!deliveryEstimate) return null;
+    const nearestWh = deliveryEstimate.nearestWarehouse;
+    const nearestHasAnyStock = products.some((p) => getWarehouseProductStock(nearestWh, p) > 0);
+    if (nearestHasAnyStock || !crossWhFallback) {
+      return {
+        estimate: deliveryEstimate,
+        usingBackupWh: false,
+        skippedNearestPin: null as string | null,
+      };
+    }
+    // Find the earliest serving WH across products
+    let bestFallback = null as typeof deliveryEstimate | null;
+    for (const p of products) {
+      const avail = resolveProductAvailabilityForPin(p, deliveryPinCode, warehouses, true);
+      if (avail.available && avail.servingEstimate) {
+        if (
+          !bestFallback ||
+          avail.servingEstimate.totalHours < bestFallback.totalHours
+        ) {
+          bestFallback = avail.servingEstimate;
+        }
+      }
+    }
+    if (bestFallback) {
+      return {
+        estimate: bestFallback,
+        usingBackupWh: bestFallback.nearestWarehouse.id !== nearestWh.id,
+        skippedNearestPin: nearestWh.pinCode,
+      };
+    }
+    return {
+      estimate: deliveryEstimate,
+      usingBackupWh: false,
+      skippedNearestPin: null as string | null,
+    };
+  }, [deliveryEstimate, products, crossWhFallback, deliveryPinCode, warehouses]);
 
   const handleCheckPin = (e: FormEvent) => {
     e.preventDefault();
@@ -163,39 +223,61 @@ export function CatalogSection({
               <Truck className="w-5 h-5" aria-hidden="true" />
             </div>
             <div className="min-w-0">
-              {deliveryEstimate ? (
+              {bannerEstimateInfo ? (
                 <>
                   <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
                     <p className="text-sm sm:text-base font-bold text-[#171918]">
-                      Delivery in{' '}
+                      {bannerEstimateInfo.usingBackupWh ? 'Next-nearest delivery in ' : 'Earliest delivery in '}
                       <span className="text-[#007A6E] tabular-nums">
-                        {deliveryEstimate.formattedEta}
+                        {bannerEstimateInfo.estimate.formattedEta}
                       </span>
                     </p>
                     <span className="text-xs font-medium text-[#5C6360]">
-                      · {deliveryEstimate.expectedDateLabel}
+                      · {bannerEstimateInfo.estimate.expectedDateLabel}
                     </span>
                   </div>
                   <p className="mt-0.5 text-xs text-[#5C6360] leading-relaxed">
                     To PIN{' '}
                     <span className="font-mono font-semibold text-[#171918]">
-                      {deliveryEstimate.customerPinCode}
+                      {bannerEstimateInfo.estimate.customerPinCode}
                     </span>
-                    {deliveryEstimate.customerCityHint ? ` (${deliveryEstimate.customerCityHint})` : ''}{' '}
-                    · Dispatched from{' '}
+                    {bannerEstimateInfo.estimate.customerCityHint
+                      ? ` (${bannerEstimateInfo.estimate.customerCityHint})`
+                      : ''}{' '}
+                    ·{' '}
+                    {bannerEstimateInfo.usingBackupWh && bannerEstimateInfo.skippedNearestPin ? (
+                      <>
+                        WH <span className="font-mono">{bannerEstimateInfo.skippedNearestPin}</span>{' '}
+                        out of stock · Shipping from{' '}
+                      </>
+                    ) : (
+                      'Dispatched from '
+                    )}
                     <span className="font-medium text-[#171918]">
-                      {deliveryEstimate.nearestWarehouse.city} WH
+                      {bannerEstimateInfo.estimate.nearestWarehouse.city} WH
                     </span>{' '}
-                    (<span className="font-mono">{deliveryEstimate.nearestWarehouse.pinCode}</span>)
-                    {deliveryEstimate.distanceKm > 0 && (
-                      <span className="tabular-nums"> · ~{deliveryEstimate.distanceKm} km</span>
+                    (
+                    <span className="font-mono">
+                      {bannerEstimateInfo.estimate.nearestWarehouse.pinCode}
+                    </span>
+                    )
+                    {bannerEstimateInfo.estimate.distanceKm > 0 && (
+                      <span className="tabular-nums">
+                        {' '}
+                        · ~{bannerEstimateInfo.estimate.distanceKm} km
+                      </span>
+                    )}
+                    {(pinDetectionSource === 'auto-gps' || pinDetectionSource === 'auto-ip') && (
+                      <span className="text-[#007A6E] font-medium"> · Auto-detected</span>
                     )}
                   </p>
                 </>
               ) : (
                 <>
                   <p className="text-sm font-semibold text-[#171918]">
-                    Check exact delivery in days &amp; hours for your PIN code
+                    {pinDetecting
+                      ? 'Detecting your delivery PIN code automatically...'
+                      : 'Check exact delivery in days & hours for your PIN code'}
                   </p>
                   <p className="mt-0.5 text-xs text-[#5C6360]">
                     Measured live from our nearest warehouse hub ({primaryWarehouse.city} WH{' '}
@@ -210,7 +292,7 @@ export function CatalogSection({
             </div>
           </div>
 
-          <form onSubmit={handleCheckPin} className="flex items-center gap-2 shrink-0">
+          <form onSubmit={handleCheckPin} className="flex flex-wrap items-center gap-2 shrink-0">
             <div className="relative">
               <MapPin
                 className="w-3.5 h-3.5 text-[#5C6360] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
@@ -231,9 +313,25 @@ export function CatalogSection({
                 }}
                 placeholder="Enter 6-digit PIN"
                 aria-label="Delivery PIN code"
-                className="w-40 sm:w-44 pl-8 pr-3 py-2 min-h-[40px] text-sm font-mono bg-[#FAF9F6] border border-[#171918]/15 rounded-lg text-[#171918] placeholder:font-sans placeholder:text-[#787F7C] focus:outline-none focus:border-[#007A6E]"
+                className="w-36 sm:w-40 pl-8 pr-3 py-2 min-h-[40px] text-sm font-mono bg-[#FAF9F6] border border-[#171918]/15 rounded-lg text-[#171918] placeholder:font-sans placeholder:text-[#787F7C] focus:outline-none focus:border-[#007A6E]"
               />
             </div>
+            <button
+              type="button"
+              disabled={pinDetecting}
+              onClick={() => {
+                setPinError(null);
+                onDetectLocationPin();
+              }}
+              title="Auto-detect exact location PIN code"
+              className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[40px] rounded-lg border border-[#007A6E]/35 bg-white text-[#007A6E] text-xs font-semibold hover:bg-[#007A6E]/5 disabled:opacity-60 transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <LocateFixed
+                className={`w-3.5 h-3.5 ${pinDetecting ? 'animate-spin' : ''}`}
+                aria-hidden="true"
+              />
+              <span>{pinDetecting ? 'Detecting...' : 'Detect'}</span>
+            </button>
             <button
               type="submit"
               className="px-4 py-2 min-h-[40px] rounded-lg bg-[#007A6E] text-white text-xs font-semibold hover:bg-[#00635A] transition-colors whitespace-nowrap cursor-pointer"
@@ -308,6 +406,13 @@ export function CatalogSection({
               const quickAddLineId = `${product.id}__${product.packOptions[0]?.id ?? 'std'}__std`;
               const quickAddItem = matchingItems.find((item) => item.lineId === quickAddLineId);
               const decrementTarget = quickAddItem ?? matchingItems[matchingItems.length - 1];
+              const availability = resolveProductAvailabilityForPin(
+                product,
+                deliveryPinCode,
+                warehouses,
+                crossWhFallback
+              );
+              const maxAllowedQty = Math.min(50, Math.max(1, availability.stockCount));
 
               return (
                 <article
@@ -366,20 +471,62 @@ export function CatalogSection({
                       {product.description}
                     </p>
 
-                    {/* Live PIN-based Delivery ETA (Days & Hours) */}
-                    <div className="mt-3 flex items-center gap-1.5 text-[11px] font-medium text-[#007A6E]">
-                      <Clock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                      {deliveryEstimate ? (
-                        <span className="truncate tabular-nums">
-                          Delivery in <strong>{deliveryEstimate.formattedEta}</strong> · WH{' '}
-                          {deliveryEstimate.nearestWarehouse.pinCode}
-                        </span>
-                      ) : (
-                        <span className="truncate text-[#5C6360]">
-                          Enter PIN above for delivery ETA · WH{' '}
-                          <span className="font-mono">{primaryWarehouse.pinCode}</span>
-                        </span>
-                      )}
+                    {/* Live PIN-based WH Availability & Delivery ETA (Earliest WH, or 2nd Nearest WH if out of stock) */}
+                    <div
+                      className={`mt-3 space-y-0.5 text-[11px] font-medium ${
+                        availability.available ? 'text-[#007A6E]' : 'text-[#B91C1C]'
+                      }`}
+                    >
+                      <div className="flex items-center gap-1.5">
+                        <Clock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                        {!availability.available ? (
+                          <span className="truncate">
+                            {crossWhFallback
+                              ? 'Out of stock across all warehouses'
+                              : availability.nearestEstimate
+                                ? `Out of stock at WH ${availability.nearestEstimate.nearestWarehouse.pinCode} (PIN ${deliveryPinCode})`
+                                : `Out of stock at WH ${primaryWarehouse.pinCode}`}
+                          </span>
+                        ) : availability.servingEstimate ? (
+                          <span className="truncate tabular-nums">
+                            {availability.routedFromAlternateWh ? (
+                              <>
+                                <strong>{availability.servingEstimate.formattedEta}</strong> ·{' '}
+                                {formatWarehouseRankLabel(availability.fulfillmentRank)}{' '}
+                                {availability.servingEstimate.nearestWarehouse.pinCode}
+                              </>
+                            ) : (
+                              <>
+                                Earliest: <strong>{availability.servingEstimate.formattedEta}</strong>{' '}
+                                · WH {availability.servingEstimate.nearestWarehouse.pinCode}
+                              </>
+                            )}
+                            {availability.stockCount <= 5 && (
+                              <span className="text-[#B45309]">
+                                {' '}
+                                · Only {availability.stockCount} left
+                              </span>
+                            )}
+                          </span>
+                        ) : (
+                          <span className="truncate text-[#5C6360]">
+                            In stock
+                            {availability.routedFromAlternateWh
+                              ? ` (${formatWarehouseRankLabel(availability.fulfillmentRank)})`
+                              : ''}{' '}
+                            · Enter PIN for ETA
+                          </span>
+                        )}
+                      </div>
+                      {availability.available &&
+                        availability.routedFromAlternateWh &&
+                        availability.nearestEstimate && (
+                          <p className="pl-5 text-[10px] text-[#5C6360] truncate">
+                            Out of stock at nearest WH{' '}
+                            {availability.nearestEstimate.nearestWarehouse.pinCode} — shipping from{' '}
+                            {availability.servingEstimate?.nearestWarehouse.city} WH
+                          </p>
+                        )}
                     </div>
 
                     {/* Aligned Footer Row: Pricing + Primary Quick Action */}
@@ -402,7 +549,15 @@ export function CatalogSection({
                         </p>
                       </div>
 
-                      {!product.isCustomizableBox && inBagQty > 0 && decrementTarget ? (
+                      {!availability.available ? (
+                        <button
+                          type="button"
+                          disabled
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2.5 min-h-[40px] rounded-lg bg-[#EFECE5] text-[#787F7C] text-xs font-semibold whitespace-nowrap shrink-0 cursor-not-allowed"
+                        >
+                          <span>Unavailable</span>
+                        </button>
+                      ) : !product.isCustomizableBox && inBagQty > 0 && decrementTarget ? (
                         <div
                           className="inline-flex items-center rounded-lg bg-[#007A6E] text-white min-h-[40px] shrink-0 overflow-hidden shadow-xs"
                           aria-label={`${product.shortName} quantity in bag: ${inBagQty}`}
@@ -421,7 +576,7 @@ export function CatalogSection({
                           <button
                             type="button"
                             onClick={() => onQuickAdd(product)}
-                            disabled={inBagQty >= 50}
+                            disabled={inBagQty >= maxAllowedQty}
                             aria-label={`Add one more ${product.shortName}`}
                             className="px-2.5 min-h-[40px] inline-flex items-center justify-center hover:bg-[#00635A] active:scale-95 disabled:opacity-50 transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-inset focus-visible:outline-white"
                           >
