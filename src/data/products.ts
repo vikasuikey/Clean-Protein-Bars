@@ -66,7 +66,10 @@ export interface CraftPillar {
   proof: string;
 }
 
-export const HERO_IMAGE = '/src/assets/images/hero_snackergy_bars_1796907736450.jpg';
+const assetPath = (relativePath: string) =>
+  `${import.meta.env.BASE_URL}${relativePath.replace(/^\//, '')}`;
+
+export const HERO_IMAGE = assetPath('src/assets/images/hero_snackergy_bars_1796907736450.jpg');
 
 export const SNACKERGY_PRODUCTS: Product[] = [
   {
@@ -82,7 +85,7 @@ export const SNACKERGY_PRODUCTS: Product[] = [
       'Our flagship bar crafted for serious daily nutrition without chalky aftertastes. We fold whole slow-roasted California almonds into 70% dark chocolate, European pea protein isolate, and velvety Medjool dates, finished with flaky Himalayan pink salt.',
     price: 249,
     originalPrice: 299,
-    image: '/src/assets/images/bar_dark_chocolate_1796907740932.jpg',
+    image: assetPath('src/assets/images/bar_dark_chocolate_1796907740932.jpg'),
     imageAlt: 'Halved Snackergy 70% Dark Chocolate Almond protein bar on warm alabaster stone',
     accentColor: '#3B2820',
     highlightNote: 'Bestseller',
@@ -132,7 +135,7 @@ export const SNACKERGY_PRODUCTS: Product[] = [
       'No peanut flavourings or palm oil—just freshly ground Saurashtra peanuts blended with cold-filtered whey protein isolate, dates, and a ribbon of 70% dark chocolate. Delivers 20g complete protein with a rich, fudgy bite.',
     price: 249,
     originalPrice: 299,
-    image: '/src/assets/images/bar_peanut_butter_1796907739843.jpg',
+    image: assetPath('src/assets/images/bar_peanut_butter_1796907739843.jpg'),
     imageAlt: 'Halved Snackergy Peanut Butter protein bar drizzled with dark chocolate on stone pedestal',
     accentColor: '#9C5E23',
     highlightNote: '20g Whey Isolate',
@@ -181,7 +184,7 @@ export const SNACKERGY_PRODUCTS: Product[] = [
       'Baked in-house almond-flour cocoa cookie pieces layered over a whipped vanilla whey protein core and finished with cocoa-butter white chocolate ribbons. 20g protein, 4g net carbs, and zero maltitol or sugar alcohols.',
     price: 249,
     originalPrice: 299,
-    image: '/src/assets/images/bar_cookies_cream_1796907739050.jpg',
+    image: assetPath('src/assets/images/bar_cookies_cream_1796907739050.jpg'),
     imageAlt: 'Halved Snackergy Cookies and Cream protein bar topped with cocoa cookie crumble',
     accentColor: '#2E2B2A',
     highlightNote: 'New Release',
@@ -229,7 +232,7 @@ export const SNACKERGY_PRODUCTS: Product[] = [
       'Built for sustained endurance without caffeine jitters. Packed with real freeze-dried Mahabaleshwar strawberries, wild blueberries, raspberries, chia seeds, and slow-release oats for 8g gut-friendly fiber and steady natural energy.',
     price: 199,
     originalPrice: 249,
-    image: '/src/assets/images/bar_mixed_berry_1796907740822.jpg',
+    image: assetPath('src/assets/images/bar_mixed_berry_1796907740822.jpg'),
     imageAlt: 'Halved Snackergy Mixed Berry oat and almond energy bar with fresh berries',
     accentColor: '#8F2D46',
     highlightNote: '8g Fiber · Vegan',
@@ -279,7 +282,7 @@ export const SNACKERGY_PRODUCTS: Product[] = [
       'Our curated introduction to Snackergy. Eight freshly pressed bars housed in a plastic-free matte teal keepsake box—ideal for trying every texture from 20g post-workout protein crunch to 10g berry endurance energy. Ships free pan-India.',
     price: 1599,
     originalPrice: 1992,
-    image: '/src/assets/images/bundle_variety_box_1796907747369.jpg',
+    image: assetPath('src/assets/images/bundle_variety_box_1796907747369.jpg'),
     imageAlt: 'Open matte teal Snackergy Variety Pack box with eight wrapped protein bars',
     accentColor: '#007A6E',
     highlightNote: 'Free Shipping',
