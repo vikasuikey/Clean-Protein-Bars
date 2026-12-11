@@ -1,12 +1,21 @@
-import { useMemo, useState } from 'react';
-import { Minus, Plus, Search, SlidersHorizontal, Star } from 'lucide-react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { Clock, MapPin, Minus, Plus, Search, SlidersHorizontal, Star, Truck } from 'lucide-react';
 import { formatINR, type Product, type ProductCategory } from '../data/products';
+import {
+  DEFAULT_WAREHOUSES,
+  estimateDeliveryForPin,
+  isValidIndianPinCode,
+  type WarehouseLocation,
+} from '../lib/deliveryEstimator';
 import type { CartItem } from '../types/cart';
 import { ProductArtwork } from './ProductArtwork';
 
 interface CatalogSectionProps {
   products: Product[];
   cartItems: CartItem[];
+  warehouses: WarehouseLocation[];
+  deliveryPinCode: string;
+  onChangeDeliveryPinCode: (pin: string) => void;
   onSelectProduct: (product: Product) => void;
   onQuickAdd: (product: Product) => void;
   onUpdateQuantity: (lineId: string, delta: number) => void;
@@ -25,6 +34,9 @@ const FILTER_TABS: { id: FilterOption; label: string }[] = [
 export function CatalogSection({
   products,
   cartItems,
+  warehouses,
+  deliveryPinCode,
+  onChangeDeliveryPinCode,
   onSelectProduct,
   onQuickAdd,
   onUpdateQuantity,
@@ -32,6 +44,34 @@ export function CatalogSection({
   const [activeFilter, setActiveFilter] = useState<FilterOption>('all');
   const [sortBy, setSortBy] = useState<SortOption>('featured');
   const [searchQuery, setSearchQuery] = useState('');
+  const [pinDraft, setPinDraft] = useState(deliveryPinCode);
+  const [pinError, setPinError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setPinDraft(deliveryPinCode);
+  }, [deliveryPinCode]);
+
+  const activeWarehouses = useMemo(
+    () => warehouses.filter((wh) => wh.active && isValidIndianPinCode(wh.pinCode)),
+    [warehouses]
+  );
+  const primaryWarehouse = activeWarehouses[0] ?? DEFAULT_WAREHOUSES[0];
+
+  const deliveryEstimate = useMemo(
+    () => estimateDeliveryForPin(deliveryPinCode, warehouses),
+    [deliveryPinCode, warehouses]
+  );
+
+  const handleCheckPin = (e: FormEvent) => {
+    e.preventDefault();
+    const cleaned = pinDraft.replace(/\D/g, '').slice(0, 6);
+    if (!isValidIndianPinCode(cleaned)) {
+      setPinError('Enter a valid 6-digit Indian PIN code (e.g., 560038).');
+      return;
+    }
+    setPinError(null);
+    onChangeDeliveryPinCode(cleaned);
+  };
 
   const filteredProducts = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
@@ -114,6 +154,93 @@ export function CatalogSection({
               </select>
             </div>
           </div>
+        </div>
+
+        {/* Live PIN Code Delivery Estimator (Measured Against Nearest Warehouse WH PIN) */}
+        <div className="mt-6 p-4 sm:p-5 rounded-2xl bg-white border border-[#171918]/10 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="flex items-start gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-xl bg-[#007A6E]/10 text-[#007A6E] flex items-center justify-center shrink-0">
+              <Truck className="w-5 h-5" aria-hidden="true" />
+            </div>
+            <div className="min-w-0">
+              {deliveryEstimate ? (
+                <>
+                  <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+                    <p className="text-sm sm:text-base font-bold text-[#171918]">
+                      Delivery in{' '}
+                      <span className="text-[#007A6E] tabular-nums">
+                        {deliveryEstimate.formattedEta}
+                      </span>
+                    </p>
+                    <span className="text-xs font-medium text-[#5C6360]">
+                      · {deliveryEstimate.expectedDateLabel}
+                    </span>
+                  </div>
+                  <p className="mt-0.5 text-xs text-[#5C6360] leading-relaxed">
+                    To PIN{' '}
+                    <span className="font-mono font-semibold text-[#171918]">
+                      {deliveryEstimate.customerPinCode}
+                    </span>
+                    {deliveryEstimate.customerCityHint ? ` (${deliveryEstimate.customerCityHint})` : ''}{' '}
+                    · Dispatched from{' '}
+                    <span className="font-medium text-[#171918]">
+                      {deliveryEstimate.nearestWarehouse.city} WH
+                    </span>{' '}
+                    (<span className="font-mono">{deliveryEstimate.nearestWarehouse.pinCode}</span>)
+                    {deliveryEstimate.distanceKm > 0 && (
+                      <span className="tabular-nums"> · ~{deliveryEstimate.distanceKm} km</span>
+                    )}
+                  </p>
+                </>
+              ) : (
+                <>
+                  <p className="text-sm font-semibold text-[#171918]">
+                    Check exact delivery in days &amp; hours for your PIN code
+                  </p>
+                  <p className="mt-0.5 text-xs text-[#5C6360]">
+                    Measured live from our nearest warehouse hub ({primaryWarehouse.city} WH{' '}
+                    <span className="font-mono">{primaryWarehouse.pinCode}</span>
+                    {activeWarehouses.length > 1 ? ` + ${activeWarehouses.length - 1} more WH` : ''})
+                  </p>
+                </>
+              )}
+              {pinError && (
+                <p className="mt-1 text-xs text-[#B91C1C] font-medium">{pinError}</p>
+              )}
+            </div>
+          </div>
+
+          <form onSubmit={handleCheckPin} className="flex items-center gap-2 shrink-0">
+            <div className="relative">
+              <MapPin
+                className="w-3.5 h-3.5 text-[#5C6360] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                aria-hidden="true"
+              />
+              <input
+                type="text"
+                inputMode="numeric"
+                maxLength={6}
+                value={pinDraft}
+                onChange={(e) => {
+                  const next = e.target.value.replace(/\D/g, '').slice(0, 6);
+                  setPinDraft(next);
+                  setPinError(null);
+                  if (next.length === 6 && isValidIndianPinCode(next)) {
+                    onChangeDeliveryPinCode(next);
+                  }
+                }}
+                placeholder="Enter 6-digit PIN"
+                aria-label="Delivery PIN code"
+                className="w-40 sm:w-44 pl-8 pr-3 py-2 min-h-[40px] text-sm font-mono bg-[#FAF9F6] border border-[#171918]/15 rounded-lg text-[#171918] placeholder:font-sans placeholder:text-[#787F7C] focus:outline-none focus:border-[#007A6E]"
+              />
+            </div>
+            <button
+              type="submit"
+              className="px-4 py-2 min-h-[40px] rounded-lg bg-[#007A6E] text-white text-xs font-semibold hover:bg-[#00635A] transition-colors whitespace-nowrap cursor-pointer"
+            >
+              Check ETA
+            </button>
+          </form>
         </div>
 
         {/* Interactive Segmented Filter Bar */}
@@ -238,6 +365,22 @@ export function CatalogSection({
                     <p className="mt-1.5 text-sm text-[#5C6360] leading-relaxed line-clamp-2">
                       {product.description}
                     </p>
+
+                    {/* Live PIN-based Delivery ETA (Days & Hours) */}
+                    <div className="mt-3 flex items-center gap-1.5 text-[11px] font-medium text-[#007A6E]">
+                      <Clock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                      {deliveryEstimate ? (
+                        <span className="truncate tabular-nums">
+                          Delivery in <strong>{deliveryEstimate.formattedEta}</strong> · WH{' '}
+                          {deliveryEstimate.nearestWarehouse.pinCode}
+                        </span>
+                      ) : (
+                        <span className="truncate text-[#5C6360]">
+                          Enter PIN above for delivery ETA · WH{' '}
+                          <span className="font-mono">{primaryWarehouse.pinCode}</span>
+                        </span>
+                      )}
+                    </div>
 
                     {/* Aligned Footer Row: Pricing + Primary Quick Action */}
                     <div className="mt-auto pt-5 flex items-center justify-between gap-3 border-t border-[#171918]/8 mt-5">

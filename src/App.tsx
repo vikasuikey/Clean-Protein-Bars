@@ -26,6 +26,11 @@ import {
   type PromoOffer,
 } from './data/products';
 import {
+  DEFAULT_WAREHOUSES,
+  isValidIndianPinCode,
+  type WarehouseLocation,
+} from './lib/deliveryEstimator';
+import {
   DEFAULT_PAYMENT_GATEWAY_CONFIG,
   auth,
   deleteCatalogProductAdmin,
@@ -35,6 +40,7 @@ import {
   fetchPromoOffers,
   fetchUserOrders,
   fetchUserProfile,
+  fetchWarehousesConfig,
   isCompleteShippingDetails,
   mergeCatalogProducts,
   mergePromoOffers,
@@ -43,6 +49,7 @@ import {
   saveOrderToFirestore,
   savePaymentGatewayConfigAdmin,
   savePromoOfferAdmin,
+  saveWarehousesConfigAdmin,
   syncUserProfile,
 } from './lib/firebase';
 import type {
@@ -55,6 +62,8 @@ import type {
 
 const CART_STORAGE_KEY = 'snackergy_cart_v1';
 const ORDERS_STORAGE_KEY = 'snackergy_orders_v1';
+const DELIVERY_PIN_STORAGE_KEY = 'snackergy_delivery_pin_v1';
+const CUSTOMER_SHIPPING_PREFIX = 'snackergy_shipping_v1_';
 
 function readStorage<T>(key: string, fallback: T): T {
   try {
@@ -77,6 +86,11 @@ export default function App() {
   const [paymentGatewayConfig, setPaymentGatewayConfig] = useState<PaymentGatewayConfig>(
     DEFAULT_PAYMENT_GATEWAY_CONFIG
   );
+  const [warehouses, setWarehouses] = useState<WarehouseLocation[]>(DEFAULT_WAREHOUSES);
+  const [deliveryPinCode, setDeliveryPinCode] = useState<string>(() => {
+    const stored = readStorage<string>(DELIVERY_PIN_STORAGE_KEY, '');
+    return isValidIndianPinCode(stored) ? stored : '';
+  });
   const [promoCode, setPromoCode] = useState<string | null>(null);
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
   const [cartOpen, setCartOpen] = useState(false);
@@ -90,6 +104,10 @@ export default function App() {
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<User | null>(null);
   const [savedCustomerShipping, setSavedCustomerShipping] = useState<ShippingDetails | null>(null);
+  const [customerProfileFallback, setCustomerProfileFallback] = useState<{
+    fullName: string;
+    phone: string;
+  } | null>(null);
   const [customerProfileLoading, setCustomerProfileLoading] = useState(false);
   const [isNewCustomer, setIsNewCustomer] = useState(false);
   const [userDismissedAutoPromo, setUserDismissedAutoPromo] = useState(false);
@@ -122,14 +140,15 @@ export default function App() {
     }
   }, []);
 
-  // Load live catalog overrides, promo offers & payment gateway settings from Firestore for all shoppers
+  // Load live catalog overrides, promo offers, payment gateway & warehouse PIN hubs from Firestore
   useEffect(() => {
     let cancelled = false;
     const loadStorefrontConfig = async () => {
-      const [catalogRes, promosRes, paymentRes] = await Promise.allSettled([
+      const [catalogRes, promosRes, paymentRes, warehousesRes] = await Promise.allSettled([
         fetchCatalogOverrides(),
         fetchPromoOffers(),
         fetchPaymentGatewayConfig(),
+        fetchWarehousesConfig(),
       ]);
       if (cancelled) return;
 
@@ -142,6 +161,9 @@ export default function App() {
       if (paymentRes.status === 'fulfilled') {
         setPaymentGatewayConfig(paymentRes.value);
       }
+      if (warehousesRes.status === 'fulfilled' && warehousesRes.value.length > 0) {
+        setWarehouses(warehousesRes.value);
+      }
     };
     void loadStorefrontConfig();
     return () => {
@@ -149,12 +171,25 @@ export default function App() {
     };
   }, []);
 
-  // Load persisted Firestore customer profile & orders once authenticated
-  const userId = user?.uid;
+  const handleChangeDeliveryPinCode = useCallback((pin: string) => {
+    const cleaned = pin.replace(/\D/g, '').slice(0, 6);
+    if (!isValidIndianPinCode(cleaned)) return;
+    setDeliveryPinCode(cleaned);
+    try {
+      window.localStorage.setItem(DELIVERY_PIN_STORAGE_KEY, JSON.stringify(cleaned));
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  // Load persisted Firestore + local customer profile & orders once authenticated (keyed strictly by userId to avoid race cancellations)
+  const userId = user?.uid ?? null;
   useEffect(() => {
     if (!authReady) return;
-    if (!user || !userId) {
+    const activeUser = auth.currentUser;
+    if (!userId || !activeUser) {
       setSavedCustomerShipping(null);
+      setCustomerProfileFallback(null);
       setCustomerProfileLoading(false);
       setIsNewCustomer(false);
       setUserDismissedAutoPromo(false);
@@ -163,8 +198,36 @@ export default function App() {
     }
 
     let cancelled = false;
-    setCustomerProfileLoading(true);
     setUserDismissedAutoPromo(false);
+
+    // 1. Instant hydration from per-user localStorage cache or matching local order history
+    const cachedShipping = readStorage<ShippingDetails | null>(
+      `${CUSTOMER_SHIPPING_PREFIX}${userId}`,
+      null
+    );
+    const localOrdersSnapshot = readStorage<OrderRecord[]>(ORDERS_STORAGE_KEY, []);
+    const activeEmail = activeUser.email?.toLowerCase();
+    const matchingLocalOrder = localOrdersSnapshot.find(
+      (o) =>
+        isCompleteShippingDetails(o.shipping) &&
+        (o.userId === userId || (activeEmail && o.customerEmail?.toLowerCase() === activeEmail))
+    );
+    const immediateLocalShipping = isCompleteShippingDetails(cachedShipping)
+      ? cachedShipping
+      : matchingLocalOrder?.shipping ?? null;
+
+    if (immediateLocalShipping) {
+      setSavedCustomerShipping(immediateLocalShipping);
+      if (isValidIndianPinCode(immediateLocalShipping.pinCode)) {
+        handleChangeDeliveryPinCode(immediateLocalShipping.pinCode);
+      }
+    }
+
+    setCustomerProfileFallback({
+      fullName: activeUser.displayName?.trim() || '',
+      phone: activeUser.phoneNumber ? activeUser.phoneNumber.replace(/\D/g, '').slice(-10) : '',
+    });
+    setCustomerProfileLoading(!immediateLocalShipping);
 
     const loadCustomerData = async () => {
       try {
@@ -174,9 +237,7 @@ export default function App() {
         ]);
         if (cancelled) return;
 
-        const cloudOrders =
-          ordersRes.status === 'fulfilled' ? ordersRes.value : [];
-
+        const cloudOrders = ordersRes.status === 'fulfilled' ? ordersRes.value : [];
         const hasPriorOrders = cloudOrders.length > 0;
         setIsNewCustomer(!hasPriorOrders);
 
@@ -194,17 +255,47 @@ export default function App() {
         }
 
         const profile = profileRes.status === 'fulfilled' ? profileRes.value : null;
+        if (profile) {
+          setCustomerProfileFallback({
+            fullName:
+              profile.savedShipping?.fullName ||
+              profile.displayName ||
+              activeUser.displayName ||
+              '',
+            phone:
+              profile.savedShipping?.phone ||
+              profile.phone?.replace(/\D/g, '').slice(-10) ||
+              (activeUser.phoneNumber ? activeUser.phoneNumber.replace(/\D/g, '').slice(-10) : ''),
+          });
+        }
+
+        let resolvedShipping: ShippingDetails | null = null;
         if (profile?.savedShipping && isCompleteShippingDetails(profile.savedShipping)) {
-          setSavedCustomerShipping(profile.savedShipping);
+          resolvedShipping = profile.savedShipping;
         } else if (
           cloudOrders.length > 0 &&
           isCompleteShippingDetails(cloudOrders[0].shipping)
         ) {
-          const latestShipping = cloudOrders[0].shipping;
-          setSavedCustomerShipping(latestShipping);
-          void saveCustomerShippingDetails(user, latestShipping).catch(() => undefined);
-        } else {
-          setSavedCustomerShipping(null);
+          resolvedShipping = cloudOrders[0].shipping;
+          void saveCustomerShippingDetails(activeUser, resolvedShipping).catch(() => undefined);
+        } else if (immediateLocalShipping) {
+          resolvedShipping = immediateLocalShipping;
+          void saveCustomerShippingDetails(activeUser, resolvedShipping).catch(() => undefined);
+        }
+
+        setSavedCustomerShipping(resolvedShipping);
+        if (resolvedShipping) {
+          try {
+            window.localStorage.setItem(
+              `${CUSTOMER_SHIPPING_PREFIX}${userId}`,
+              JSON.stringify(resolvedShipping)
+            );
+          } catch {
+            // ignore storage errors
+          }
+          if (isValidIndianPinCode(resolvedShipping.pinCode)) {
+            handleChangeDeliveryPinCode(resolvedShipping.pinCode);
+          }
         }
       } finally {
         if (!cancelled) {
@@ -217,7 +308,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [authReady, user, userId]);
+  }, [authReady, userId, handleChangeDeliveryPinCode]);
 
   // Automatically apply 20% off (WELCOME20) for newly registered customers on their first order
   useEffect(() => {
@@ -409,6 +500,17 @@ export default function App() {
     }
     const saved = await saveCustomerShippingDetails(user, shippingDetails);
     setSavedCustomerShipping(saved);
+    try {
+      window.localStorage.setItem(
+        `${CUSTOMER_SHIPPING_PREFIX}${user.uid}`,
+        JSON.stringify(saved)
+      );
+    } catch {
+      // ignore storage errors
+    }
+    if (isValidIndianPinCode(saved.pinCode)) {
+      handleChangeDeliveryPinCode(saved.pinCode);
+    }
 
     const welcomeOffer = promoOffers.find(
       (p) => p.code.toUpperCase() === NEW_CUSTOMER_PROMO_CODE && p.active
@@ -433,16 +535,25 @@ export default function App() {
 
   const handlePlaceOrder = async (newOrder: OrderRecord) => {
     if (user) {
+      try {
+        window.localStorage.setItem(
+          `${CUSTOMER_SHIPPING_PREFIX}${user.uid}`,
+          JSON.stringify(newOrder.shipping)
+        );
+      } catch {
+        // ignore storage errors
+      }
       const saved = await saveCustomerShippingDetails(user, newOrder.shipping).catch(
         async () => {
           await syncUserProfile(user).catch(() => undefined);
           return null;
         }
       );
-      if (saved) {
-        setSavedCustomerShipping(saved);
-      }
+      setSavedCustomerShipping(saved ?? newOrder.shipping);
       await saveOrderToFirestore(newOrder, user);
+    }
+    if (isValidIndianPinCode(newOrder.shipping.pinCode)) {
+      handleChangeDeliveryPinCode(newOrder.shipping.pinCode);
     }
     setOrders((prev) => [newOrder, ...prev]);
     setIsNewCustomer(false);
@@ -524,6 +635,12 @@ export default function App() {
     setToastMessage('Payment gateway settings updated');
   };
 
+  const handleSaveWarehouses = async (nextWarehouses: WarehouseLocation[]) => {
+    const saved = await saveWarehousesConfigAdmin(nextWarehouses);
+    setWarehouses(saved);
+    setToastMessage('Warehouse (WH) PIN codes updated');
+  };
+
   const scrollToShop = () => {
     document.getElementById('shop')?.scrollIntoView({ behavior: 'smooth' });
   };
@@ -545,6 +662,9 @@ export default function App() {
         <CatalogSection
           products={visibleCatalogProducts}
           cartItems={cartItems}
+          warehouses={warehouses}
+          deliveryPinCode={deliveryPinCode}
+          onChangeDeliveryPinCode={handleChangeDeliveryPinCode}
           onSelectProduct={setSelectedProduct}
           onQuickAdd={handleQuickAdd}
           onUpdateQuantity={handleUpdateQuantity}
@@ -584,6 +704,9 @@ export default function App() {
       <ProductDetailModal
         product={selectedProduct}
         flavorOptions={singleBarFlavors}
+        warehouses={warehouses}
+        deliveryPinCode={deliveryPinCode}
+        onChangeDeliveryPinCode={handleChangeDeliveryPinCode}
         onClose={() => setSelectedProduct(null)}
         onAddToCart={handleAddToCart}
       />
@@ -596,9 +719,13 @@ export default function App() {
         promoCode={promoCode}
         promoOffers={promoOffers}
         paymentGatewayConfig={paymentGatewayConfig}
+        warehouses={warehouses}
+        deliveryPinCode={deliveryPinCode}
+        onChangeDeliveryPinCode={handleChangeDeliveryPinCode}
         isNewCustomer={isNewCustomer}
         user={user}
         savedCustomerShipping={savedCustomerShipping}
+        customerProfileFallback={customerProfileFallback}
         customerProfileLoading={customerProfileLoading}
         autoAdvanceCheckout={autoAdvanceCheckout}
         onAutoAdvanceConsumed={handleAutoAdvanceConsumed}
@@ -649,11 +776,13 @@ export default function App() {
         catalogProducts={catalogProducts}
         promoOffers={promoOffers}
         paymentGatewayConfig={paymentGatewayConfig}
+        warehouses={warehouses}
         onSaveCatalogProduct={handleSaveCatalogProduct}
         onDeleteOrResetCatalogProduct={handleDeleteOrResetCatalogProduct}
         onSavePromoOffer={handleSavePromoOffer}
         onDeletePromoOffer={handleDeletePromoOffer}
         onSavePaymentGatewayConfig={handleSavePaymentGatewayConfig}
+        onSaveWarehouses={handleSaveWarehouses}
         onClose={() => setAdminOpen(false)}
         onOpenInvoice={setInvoiceOrder}
         onOrderStatusChanged={(orderId: string, status: OrderStatus) => {

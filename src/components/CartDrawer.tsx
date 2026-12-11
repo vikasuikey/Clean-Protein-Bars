@@ -3,6 +3,7 @@ import type { User } from 'firebase/auth';
 import {
   ArrowLeft,
   CheckCircle2,
+  Clock,
   LogOut,
   MapPin,
   Minus,
@@ -11,6 +12,7 @@ import {
   Printer,
   ShoppingBag,
   Trash2,
+  Truck,
   UserCheck,
   X,
 } from 'lucide-react';
@@ -21,6 +23,12 @@ import {
   formatINR,
   type PromoOffer,
 } from '../data/products';
+import {
+  estimateDeliveryForPin,
+  inferCityFromPinCode,
+  isValidIndianPinCode,
+  type WarehouseLocation,
+} from '../lib/deliveryEstimator';
 import {
   generateSandboxTransactionId,
   getRazorpayKeyStatus,
@@ -43,9 +51,13 @@ interface CartDrawerProps {
   promoCode: string | null;
   promoOffers: PromoOffer[];
   paymentGatewayConfig: PaymentGatewayConfig;
+  warehouses: WarehouseLocation[];
+  deliveryPinCode: string;
+  onChangeDeliveryPinCode: (pin: string) => void;
   isNewCustomer: boolean;
   user: User | null;
   savedCustomerShipping: ShippingDetails | null;
+  customerProfileFallback: { fullName: string; phone: string } | null;
   customerProfileLoading: boolean;
   autoAdvanceCheckout: boolean;
   onAutoAdvanceConsumed: () => void;
@@ -69,9 +81,13 @@ export function CartDrawer({
   promoCode,
   promoOffers,
   paymentGatewayConfig,
+  warehouses,
+  deliveryPinCode,
+  onChangeDeliveryPinCode,
   isNewCustomer,
   user,
   savedCustomerShipping,
+  customerProfileFallback,
   customerProfileLoading,
   autoAdvanceCheckout,
   onAutoAdvanceConsumed,
@@ -151,7 +167,7 @@ export function CartDrawer({
     }
   }, [isOpen, user, autoAdvanceCheckout, items.length, onAutoAdvanceConsumed]);
 
-  // Auto-fill from saved Firestore customer profile or Gmail/Phone auth info
+  // Auto-fill from saved Firestore/local customer profile, Gmail/Phone auth info, and storefront PIN code
   useEffect(() => {
     if (!user) {
       setShipping({
@@ -173,18 +189,39 @@ export function CartDrawer({
       return;
     }
 
-    if (!customerProfileLoading) {
-      setShipping((prev) => ({
-        fullName: prev.fullName || user.displayName || '',
-        phone:
-          prev.phone ||
-          (user.phoneNumber ? user.phoneNumber.replace(/\D/g, '').slice(-10) : ''),
-        address: prev.address,
-        city: prev.city,
-        pinCode: prev.pinCode,
-      }));
-    }
-  }, [user, savedCustomerShipping, customerProfileLoading]);
+    // Format a clean fallback name from Gmail address if displayName is empty
+    const emailDerivedName = user.email
+      ? user.email
+          .split('@')[0]
+          .replace(/[._-]+/g, ' ')
+          .replace(/\d+$/g, '')
+          .trim()
+          .replace(/\b\w/g, (c) => c.toUpperCase())
+      : '';
+    const resolvedName =
+      customerProfileFallback?.fullName?.trim() ||
+      user.displayName?.trim() ||
+      emailDerivedName;
+    const resolvedPhone =
+      customerProfileFallback?.phone?.replace(/\D/g, '').slice(-10) ||
+      (user.phoneNumber ? user.phoneNumber.replace(/\D/g, '').slice(-10) : '');
+    const resolvedPin = isValidIndianPinCode(deliveryPinCode) ? deliveryPinCode : '';
+    const resolvedCity = resolvedPin ? inferCityFromPinCode(resolvedPin) || '' : '';
+
+    setShipping((prev) => ({
+      fullName: prev.fullName || resolvedName,
+      phone: prev.phone || resolvedPhone,
+      address: prev.address,
+      city: prev.city || resolvedCity,
+      pinCode: prev.pinCode || resolvedPin,
+    }));
+  }, [
+    user,
+    savedCustomerShipping,
+    customerProfileFallback,
+    customerProfileLoading,
+    deliveryPinCode,
+  ]);
 
   // If user signs out or bag becomes empty while on checkout step, return to bag
   useEffect(() => {
@@ -210,6 +247,11 @@ export function CartDrawer({
   const shippingFee = items.length === 0 || qualifiesFreeShipping ? 0 : STANDARD_SHIPPING_FEE;
   const total = discountedSubtotal + shippingFee;
   const amountToFreeShipping = Math.max(0, FREE_SHIPPING_THRESHOLD - discountedSubtotal);
+  const activeCheckoutPin =
+    savedCustomerShipping && !isEditingDelivery
+      ? savedCustomerShipping.pinCode
+      : shipping.pinCode || deliveryPinCode;
+  const checkoutDeliveryEta = estimateDeliveryForPin(activeCheckoutPin, warehouses);
 
   const handleProceedToCheckout = () => {
     if (!user) {
@@ -776,6 +818,18 @@ export function CartDrawer({
                       </span>
                     </p>
                   </div>
+
+                  {checkoutDeliveryEta && (
+                    <div className="pt-2.5 border-t border-[#171918]/8 flex items-center justify-between gap-2 text-[11px]">
+                      <span className="inline-flex items-center gap-1.5 font-semibold text-[#007A6E]">
+                        <Truck className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                        Delivery in {checkoutDeliveryEta.formattedEta} ({checkoutDeliveryEta.expectedDateLabel})
+                      </span>
+                      <span className="font-mono text-[#5C6360] shrink-0">
+                        WH {checkoutDeliveryEta.nearestWarehouse.pinCode}
+                      </span>
+                    </div>
+                  )}
                 </div>
               ) : (
                 <div className="space-y-3.5">
@@ -813,6 +867,8 @@ export function CartDrawer({
                     </label>
                     <input
                       id="ship-name"
+                      name="name"
+                      autoComplete="shipping name"
                       type="text"
                       required
                       value={shipping.fullName}
@@ -828,6 +884,8 @@ export function CartDrawer({
                     </label>
                     <input
                       id="ship-phone"
+                      name="tel"
+                      autoComplete="shipping tel"
                       type="tel"
                       inputMode="numeric"
                       required
@@ -844,6 +902,8 @@ export function CartDrawer({
                     </label>
                     <textarea
                       id="ship-address"
+                      name="street-address"
+                      autoComplete="shipping street-address"
                       rows={2}
                       required
                       value={shipping.address}
@@ -860,6 +920,8 @@ export function CartDrawer({
                       </label>
                       <input
                         id="ship-city"
+                        name="address-level2"
+                        autoComplete="shipping address-level2"
                         type="text"
                         required
                         value={shipping.city}
@@ -874,17 +936,51 @@ export function CartDrawer({
                       </label>
                       <input
                         id="ship-pin"
+                        name="postal-code"
+                        autoComplete="shipping postal-code"
                         type="text"
                         inputMode="numeric"
                         maxLength={6}
                         required
                         value={shipping.pinCode}
-                        onChange={(e) => setShipping({ ...shipping, pinCode: e.target.value })}
+                        onChange={(e) => {
+                          const nextPin = e.target.value.replace(/\D/g, '').slice(0, 6);
+                          const inferredCity =
+                            nextPin.length === 6 ? inferCityFromPinCode(nextPin) : null;
+                          setShipping((prev) => ({
+                            ...prev,
+                            pinCode: nextPin,
+                            city: prev.city.trim() ? prev.city : inferredCity || prev.city,
+                          }));
+                          if (isValidIndianPinCode(nextPin)) {
+                            onChangeDeliveryPinCode(nextPin);
+                          }
+                        }}
                         placeholder="560038"
                         className="w-full px-3.5 py-2.5 text-sm font-mono bg-white border border-[#171918]/15 rounded-lg text-[#171918] focus:outline-none focus:border-[#007A6E]"
                       />
                     </div>
                   </div>
+
+                  {checkoutDeliveryEta && (
+                    <div className="p-3 rounded-xl bg-[#007A6E]/[0.07] border border-[#007A6E]/20 flex items-center justify-between gap-2 text-xs">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <Clock className="w-4 h-4 text-[#007A6E] shrink-0" aria-hidden="true" />
+                        <div className="min-w-0">
+                          <p className="font-semibold text-[#171918]">
+                            Delivery in {checkoutDeliveryEta.formattedEta}{' '}
+                            <span className="font-normal text-[#4A504D]">
+                              · {checkoutDeliveryEta.expectedDateLabel}
+                            </span>
+                          </p>
+                          <p className="text-[11px] text-[#5C6360] truncate">
+                            From {checkoutDeliveryEta.nearestWarehouse.name} (WH{' '}
+                            {checkoutDeliveryEta.nearestWarehouse.pinCode})
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+                  )}
 
                   <button
                     type="button"

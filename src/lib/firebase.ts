@@ -38,6 +38,11 @@ import type {
   PaymentStatus,
   ShippingDetails,
 } from '../types/cart';
+import {
+  DEFAULT_WAREHOUSES,
+  isValidIndianPinCode,
+  type WarehouseLocation,
+} from './deliveryEstimator';
 
 export const ADMIN_EMAIL = 'vikasuikey123@gmail.com';
 export const DEFAULT_ADMIN_PIN = '2026';
@@ -214,8 +219,16 @@ export async function syncUserProfile(user: User): Promise<void> {
       if (user.phoneNumber) createPayload.phone = truncate(user.phoneNumber, 20);
       await setDoc(ref, createPayload);
     } else {
+      const existingData = existingSnap.data() as Record<string, unknown>;
+      const existingShipping = existingData.savedShipping as Partial<ShippingDetails> | undefined;
+      const preservedDisplayName = truncate(
+        (existingShipping?.fullName && existingShipping.fullName.trim()) ||
+          (typeof existingData.displayName === 'string' && existingData.displayName.trim()) ||
+          displayName,
+        120
+      );
       const updatePayload: Record<string, unknown> = {
-        displayName,
+        displayName: preservedDisplayName,
         authProvider,
         updatedAt: serverTimestamp(),
       };
@@ -1099,3 +1112,73 @@ export async function deletePromoOfferAdmin(code: string): Promise<void> {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
+
+export async function fetchWarehousesConfig(): Promise<WarehouseLocation[]> {
+  const path = 'adminSettings/warehouses';
+  try {
+    const snap = await getDoc(doc(db, 'adminSettings', 'warehouses'));
+    if (!snap.exists()) return DEFAULT_WAREHOUSES;
+    const data = snap.data() as Record<string, unknown>;
+    if (!Array.isArray(data.warehouses) || data.warehouses.length === 0) {
+      return DEFAULT_WAREHOUSES;
+    }
+    const parsed: WarehouseLocation[] = data.warehouses
+      .slice(0, 20)
+      .map((entry, idx) => {
+        const raw = (entry ?? {}) as Record<string, unknown>;
+        const pin = String(raw.pinCode ?? '').replace(/\D/g, '').slice(0, 6);
+        return {
+          id:
+            String(raw.id ?? `wh-${idx + 1}`)
+              .replace(/[^a-zA-Z0-9_-]/g, '')
+              .slice(0, 60) || `wh-${idx + 1}`,
+          name: truncate(String(raw.name ?? 'Snackergy Warehouse'), 80),
+          city: truncate(String(raw.city ?? 'Bengaluru'), 60),
+          pinCode: pin,
+          cutoffHour: Math.max(0, Math.min(23, Math.round(Number(raw.cutoffHour ?? 18)))),
+          active: raw.active !== false,
+        };
+      })
+      .filter((wh) => isValidIndianPinCode(wh.pinCode));
+
+    return parsed.length > 0 ? parsed : DEFAULT_WAREHOUSES;
+  } catch {
+    return DEFAULT_WAREHOUSES;
+  }
+}
+
+export async function saveWarehousesConfigAdmin(
+  warehouses: WarehouseLocation[]
+): Promise<WarehouseLocation[]> {
+  const path = 'adminSettings/warehouses';
+  const cleaned: WarehouseLocation[] = warehouses
+    .slice(0, 20)
+    .map((wh, idx) => ({
+      id:
+        wh.id
+          .trim()
+          .replace(/[^a-zA-Z0-9_-]/g, '')
+          .slice(0, 60) || `wh-${idx + 1}`,
+      name: truncate(wh.name.trim() || `Warehouse ${idx + 1}`, 80),
+      city: truncate(wh.city.trim() || 'India', 60),
+      pinCode: wh.pinCode.replace(/\D/g, '').slice(0, 6),
+      cutoffHour: Math.max(0, Math.min(23, Math.round(Number(wh.cutoffHour) || 18))),
+      active: Boolean(wh.active),
+    }))
+    .filter((wh) => isValidIndianPinCode(wh.pinCode));
+
+  if (cleaned.length === 0) {
+    throw new Error('At least one valid 6-digit warehouse PIN code is required.');
+  }
+
+  try {
+    await setDoc(doc(db, 'adminSettings', 'warehouses'), {
+      warehouses: cleaned,
+      updatedAt: serverTimestamp(),
+    });
+    return cleaned;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+

@@ -14,9 +14,11 @@ import {
   ShoppingBag,
   Tag,
   Users,
+  Warehouse,
   X,
 } from 'lucide-react';
 import { formatINR, type Product, type PromoOffer } from '../data/products';
+import type { WarehouseLocation } from '../lib/deliveryEstimator';
 import {
   ADMIN_EMAIL,
   DEFAULT_ADMIN_PIN,
@@ -34,6 +36,7 @@ import {
 import type { OrderRecord, OrderStatus, PaymentGatewayConfig } from '../types/cart';
 import { AdminItemsTab, AdminPromosTab } from './AdminCatalogAndPromoTabs';
 import { AdminPaymentsTab } from './AdminPaymentsTab';
+import { AdminWarehousesTab } from './AdminWarehousesTab';
 
 interface AdminPortalModalProps {
   isOpen: boolean;
@@ -42,11 +45,13 @@ interface AdminPortalModalProps {
   catalogProducts: Product[];
   promoOffers: PromoOffer[];
   paymentGatewayConfig: PaymentGatewayConfig;
+  warehouses: WarehouseLocation[];
   onSaveCatalogProduct: (product: Product) => Promise<void>;
   onDeleteOrResetCatalogProduct: (product: Product) => Promise<void>;
   onSavePromoOffer: (offer: PromoOffer) => Promise<void>;
   onDeletePromoOffer: (code: string) => Promise<void>;
   onSavePaymentGatewayConfig: (config: PaymentGatewayConfig) => Promise<void>;
+  onSaveWarehouses: (warehouses: WarehouseLocation[]) => Promise<void>;
   onClose: () => void;
   onOpenInvoice: (order: OrderRecord) => void;
   onOrderStatusChanged?: (orderId: string, status: OrderStatus) => void;
@@ -55,7 +60,7 @@ interface AdminPortalModalProps {
 const ADMIN_UNLOCKED_STORAGE_KEY = 'snackergy_admin_pin_unlocked';
 export const ADMIN_REOPEN_STORAGE_KEY = 'snackergy_admin_reopen';
 
-type AdminTab = 'orders' | 'customers' | 'items' | 'promos' | 'payments';
+type AdminTab = 'orders' | 'customers' | 'items' | 'promos' | 'payments' | 'warehouses';
 
 const ORDER_STATUS_OPTIONS: OrderStatus[] = [
   'Confirmed — Preparing Shipment',
@@ -86,11 +91,13 @@ export function AdminPortalModal({
   catalogProducts,
   promoOffers,
   paymentGatewayConfig,
+  warehouses,
   onSaveCatalogProduct,
   onDeleteOrResetCatalogProduct,
   onSavePromoOffer,
   onDeletePromoOffer,
   onSavePaymentGatewayConfig,
+  onSaveWarehouses,
   onClose,
   onOpenInvoice,
   onOrderStatusChanged,
@@ -770,6 +777,18 @@ export function AdminPortalModal({
               <CreditCard className="w-4 h-4" aria-hidden="true" />
               <span>Payments &amp; Sandbox</span>
             </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('warehouses')}
+              className={`inline-flex items-center gap-2 px-4 py-2.5 text-xs sm:text-sm font-semibold border-b-2 transition-colors whitespace-nowrap cursor-pointer ${
+                activeTab === 'warehouses'
+                  ? 'border-[#007A6E] text-[#007A6E]'
+                  : 'border-transparent text-[#5C6360] hover:text-[#171918]'
+              }`}
+            >
+              <Warehouse className="w-4 h-4" aria-hidden="true" />
+              <span>WH PINs ({warehouses.filter((w) => w.active).length})</span>
+            </button>
           </div>
 
           {/* Main Scrollable Content */}
@@ -1051,6 +1070,15 @@ export function AdminPortalModal({
                 isVerifiedAdmin={isVerifiedAdmin}
                 onSaveConfig={onSavePaymentGatewayConfig}
                 onOpenInvoice={onOpenInvoice}
+              />
+            )}
+
+            {/* TAB 6: WAREHOUSE (WH) PIN CODES */}
+            {activeTab === 'warehouses' && (
+              <AdminWarehousesTab
+                warehouses={warehouses}
+                isVerifiedAdmin={isVerifiedAdmin}
+                onSaveWarehouses={onSaveWarehouses}
               />
             )}
           </div>

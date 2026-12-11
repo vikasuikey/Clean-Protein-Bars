@@ -279,6 +279,22 @@
       },
       "required": ["provider", "onlineEnabled", "codEnabled", "upiEnabled", "cardEnabled", "netbankingEnabled", "walletEnabled", "updatedAt"]
     },
+    "WarehouseSetting": {
+      "title": "WarehouseSetting",
+      "description": "Publicly readable list of active Snackergy warehouse (WH) PIN codes managed strictly by the verified store admin for delivery time calculation.",
+      "type": "object",
+      "properties": {
+        "warehouses": {
+          "type": "array",
+          "description": "Bounded list (1 to 20) of warehouse hubs with id, name, city, 6-digit pinCode, cutoffHour, and active flag."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["warehouses", "updatedAt"]
+    },
     "CatalogItem": {
       "title": "CatalogItem",
       "description": "Storefront product catalog item (price override or admin-created item).",

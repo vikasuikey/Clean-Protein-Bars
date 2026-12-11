@@ -246,8 +246,30 @@ service cloud.firestore {
         && data.updatedAt == request.time;
     }
 
+    function isValidWarehouseItem(wh) {
+      return wh is map
+        && wh.keys().hasAll(['id', 'name', 'city', 'pinCode', 'cutoffHour', 'active'])
+        && wh.keys().hasOnly(['id', 'name', 'city', 'pinCode', 'cutoffHour', 'active'])
+        && wh.id is string && wh.id.size() >= 1 && wh.id.size() <= 60 && wh.id.matches('^[a-zA-Z0-9_\\-]+$')
+        && wh.name is string && wh.name.size() >= 1 && wh.name.size() <= 80
+        && wh.city is string && wh.city.size() >= 1 && wh.city.size() <= 60
+        && wh.pinCode is string && wh.pinCode.size() == 6 && wh.pinCode.matches('^[0-9]{6}$')
+        && wh.cutoffHour is int && wh.cutoffHour >= 0 && wh.cutoffHour <= 23
+        && wh.active is bool;
+    }
+
+    function isValidWarehouseSetting(data) {
+      return data.keys().hasAll(['warehouses', 'updatedAt'])
+        && data.keys().hasOnly(['warehouses', 'updatedAt'])
+        && data.warehouses is list
+        && data.warehouses.size() >= 1
+        && data.warehouses.size() <= 20
+        && isValidWarehouseItem(data.warehouses[0])
+        && data.updatedAt == request.time;
+    }
+
     match /adminSettings/{settingId} {
-      allow get: if settingId == 'security' || settingId == 'payments';
+      allow get: if settingId == 'security' || settingId == 'payments' || settingId == 'warehouses';
       allow list: if false;
 
       allow create, update: if isAdmin() && (
@@ -262,6 +284,9 @@ service cloud.firestore {
         ) || (
           settingId == 'payments'
           && isValidPaymentGatewaySetting(incoming())
+        ) || (
+          settingId == 'warehouses'
+          && isValidWarehouseSetting(incoming())
         )
       );
 

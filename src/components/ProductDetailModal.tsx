@@ -1,11 +1,19 @@
-import { useEffect, useState } from 'react';
-import { Check, Minus, Plus, Star, X } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { Check, MapPin, Minus, Plus, Star, Truck, X } from 'lucide-react';
 import { formatINR, type PackOption, type Product } from '../data/products';
+import {
+  estimateDeliveryForPin,
+  isValidIndianPinCode,
+  type WarehouseLocation,
+} from '../lib/deliveryEstimator';
 import { ProductArtwork } from './ProductArtwork';
 
 interface ProductDetailModalProps {
   product: Product | null;
   flavorOptions: Product[];
+  warehouses: WarehouseLocation[];
+  deliveryPinCode: string;
+  onChangeDeliveryPinCode: (pin: string) => void;
   onClose: () => void;
   onAddToCart: (params: {
     product: Product;
@@ -22,6 +30,9 @@ const CUSTOM_BOX_TARGET = 12;
 export function ProductDetailModal({
   product,
   flavorOptions,
+  warehouses,
+  deliveryPinCode,
+  onChangeDeliveryPinCode,
   onClose,
   onAddToCart,
 }: ProductDetailModalProps) {
@@ -29,6 +40,16 @@ export function ProductDetailModal({
   const [quantity, setQuantity] = useState(1);
   const [activeTab, setActiveTab] = useState<DetailTab>('nutrition');
   const [customMix, setCustomMix] = useState<Record<string, number>>({});
+  const [pinDraft, setPinDraft] = useState(deliveryPinCode);
+
+  useEffect(() => {
+    setPinDraft(deliveryPinCode);
+  }, [deliveryPinCode]);
+
+  const deliveryEta = useMemo(
+    () => estimateDeliveryForPin(deliveryPinCode, warehouses),
+    [deliveryPinCode, warehouses]
+  );
 
   const buildBalancedMix = (flavors: Product[]): Record<string, number> => {
     const mix: Record<string, number> = {};
@@ -333,6 +354,50 @@ export function ProductDetailModal({
                 ? `Add to Bag — ${formatINR(selectedPack.price * quantity)}`
                 : `Select ${CUSTOM_BOX_TARGET - totalCustomBars} more bars`}
             </button>
+          </div>
+
+          {/* Live PIN Delivery Estimator (Days & Hours against nearest WH PIN) */}
+          <div className="mt-4 p-3.5 rounded-xl bg-white border border-[#171918]/10 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-semibold text-[#171918]">
+                <Truck className="w-4 h-4 text-[#007A6E] shrink-0" aria-hidden="true" />
+                <span>
+                  {deliveryEta
+                    ? `Delivery in ${deliveryEta.formattedEta} (${deliveryEta.expectedDateLabel})`
+                    : 'Check delivery time by PIN code'}
+                </span>
+              </div>
+              <div className="relative flex items-center">
+                <MapPin
+                  className="w-3 h-3 text-[#5C6360] absolute left-2.5 pointer-events-none"
+                  aria-hidden="true"
+                />
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={6}
+                  value={pinDraft}
+                  onChange={(e) => {
+                    const next = e.target.value.replace(/\D/g, '').slice(0, 6);
+                    setPinDraft(next);
+                    if (isValidIndianPinCode(next)) {
+                      onChangeDeliveryPinCode(next);
+                    }
+                  }}
+                  placeholder="6-digit PIN"
+                  aria-label="Check delivery PIN code"
+                  className="w-32 pl-7 pr-2.5 py-1.5 text-xs font-mono bg-[#FAF9F6] border border-[#171918]/15 rounded-lg text-[#171918] placeholder:font-sans focus:outline-none focus:border-[#007A6E]"
+                />
+              </div>
+            </div>
+            {deliveryEta && (
+              <p className="text-[11px] text-[#5C6360]">
+                From <strong className="text-[#171918]">{deliveryEta.nearestWarehouse.name}</strong>{' '}
+                (WH <span className="font-mono">{deliveryEta.nearestWarehouse.pinCode}</span>)
+                {deliveryEta.distanceKm > 0 ? ` · ~${deliveryEta.distanceKm} km` : ' · Hyperlocal'}{' '}
+                · {deliveryEta.zoneLabel}
+              </p>
+            )}
           </div>
 
           {/* Tabbed Product Specs: Nutrition, Ingredients, Shipping */}
