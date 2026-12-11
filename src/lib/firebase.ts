@@ -20,7 +20,7 @@ import {
   where,
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
-import type { OrderRecord } from '../types/cart';
+import type { OrderRecord, ShippingDetails } from '../types/cart';
 
 const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
@@ -96,6 +96,70 @@ function truncate(value: string, max: number): string {
   return value.trim().slice(0, max);
 }
 
+export interface CustomerProfile {
+  uid: string;
+  displayName: string;
+  email?: string;
+  phone?: string;
+  authProvider: 'google' | 'phone';
+  savedShipping?: ShippingDetails;
+}
+
+export function isCompleteShippingDetails(
+  shipping: Partial<ShippingDetails> | null | undefined
+): shipping is ShippingDetails {
+  if (!shipping) return false;
+  const fullName = String(shipping.fullName ?? '').trim();
+  const phoneDigits = String(shipping.phone ?? '').replace(/\D/g, '');
+  const address = String(shipping.address ?? '').trim();
+  const city = String(shipping.city ?? '').trim();
+  const pinDigits = String(shipping.pinCode ?? '').replace(/\D/g, '');
+  return (
+    fullName.length >= 1 &&
+    phoneDigits.length >= 10 &&
+    address.length >= 3 &&
+    city.length >= 1 &&
+    pinDigits.length === 6
+  );
+}
+
+function sanitizeShipping(shipping: ShippingDetails): ShippingDetails {
+  return {
+    fullName: truncate(shipping.fullName, 120),
+    phone: shipping.phone.replace(/\D/g, '').slice(-10),
+    address: truncate(shipping.address, 300),
+    city: truncate(shipping.city, 80),
+    pinCode: shipping.pinCode.replace(/\D/g, '').slice(0, 6),
+  };
+}
+
+export async function fetchUserProfile(uid: string): Promise<CustomerProfile | null> {
+  const path = `users/${uid}`;
+  const ref = doc(db, 'users', uid);
+
+  try {
+    const snap = await getDoc(ref);
+    if (!snap.exists()) return null;
+    const data = snap.data();
+
+    const rawShipping = data.savedShipping as Partial<ShippingDetails> | undefined;
+    const savedShipping = isCompleteShippingDetails(rawShipping)
+      ? sanitizeShipping(rawShipping)
+      : undefined;
+
+    return {
+      uid: String(data.uid ?? uid),
+      displayName: String(data.displayName ?? ''),
+      email: typeof data.email === 'string' ? data.email : undefined,
+      phone: typeof data.phone === 'string' ? data.phone : undefined,
+      authProvider: data.authProvider === 'phone' ? 'phone' : 'google',
+      savedShipping,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
 export async function syncUserProfile(user: User): Promise<void> {
   const path = `users/${user.uid}`;
   const ref = doc(db, 'users', user.uid);
@@ -129,6 +193,51 @@ export async function syncUserProfile(user: User): Promise<void> {
       if (user.phoneNumber) updatePayload.phone = truncate(user.phoneNumber, 20);
       await updateDoc(ref, updatePayload);
     }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function saveCustomerShippingDetails(
+  user: User,
+  shipping: ShippingDetails
+): Promise<ShippingDetails> {
+  const path = `users/${user.uid}`;
+  const ref = doc(db, 'users', user.uid);
+  const cleanedShipping = sanitizeShipping(shipping);
+  const isPhone = !user.email && Boolean(user.phoneNumber);
+  const authProvider: 'google' | 'phone' = isPhone ? 'phone' : 'google';
+  const displayName = truncate(
+    cleanedShipping.fullName || user.displayName || user.email?.split('@')[0] || 'Snackergy Customer',
+    120
+  );
+
+  try {
+    const existingSnap = await getDoc(ref);
+    if (!existingSnap.exists()) {
+      const createPayload: Record<string, unknown> = {
+        uid: user.uid,
+        displayName,
+        authProvider,
+        phone: cleanedShipping.phone,
+        savedShipping: cleanedShipping,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+      if (user.email) createPayload.email = truncate(user.email, 200);
+      await setDoc(ref, createPayload);
+    } else {
+      const updatePayload: Record<string, unknown> = {
+        displayName,
+        authProvider,
+        phone: cleanedShipping.phone,
+        savedShipping: cleanedShipping,
+        updatedAt: serverTimestamp(),
+      };
+      if (user.email) updatePayload.email = truncate(user.email, 200);
+      await updateDoc(ref, updatePayload);
+    }
+    return cleanedShipping;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }

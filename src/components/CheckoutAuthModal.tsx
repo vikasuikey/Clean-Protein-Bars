@@ -40,14 +40,36 @@ export function CheckoutAuthModal({
   const [resendCooldown, setResendCooldown] = useState(0);
 
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [errorCode, setErrorCode] = useState<string | null>(null);
   const [phoneProviderUnavailable, setPhoneProviderUnavailable] = useState(false);
+  const [useVisibleCaptcha, setUseVisibleCaptcha] = useState(false);
 
   const recaptchaRef = useRef<RecaptchaVerifier | null>(null);
+  const recaptchaHostRef = useRef<HTMLDivElement | null>(null);
+
+  const clearRecaptcha = () => {
+    if (recaptchaRef.current) {
+      try {
+        recaptchaRef.current.clear();
+      } catch {
+        // Ignore clear errors if widget was already detached
+      }
+      recaptchaRef.current = null;
+    }
+    if (recaptchaHostRef.current) {
+      recaptchaHostRef.current.innerHTML = '';
+    }
+  };
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      clearRecaptcha();
+      return;
+    }
     setErrorMessage(null);
+    setErrorCode(null);
     setPhoneProviderUnavailable(false);
+    setUseVisibleCaptcha(false);
     setConfirmationResult(null);
     setOtpDigits('');
     setResendCooldown(0);
@@ -72,29 +94,56 @@ export function CheckoutAuthModal({
 
   useEffect(() => {
     return () => {
-      if (recaptchaRef.current) {
-        recaptchaRef.current.clear();
-        recaptchaRef.current = null;
-      }
+      clearRecaptcha();
     };
   }, []);
 
   if (!isOpen) return null;
 
-  const ensureRecaptcha = (): RecaptchaVerifier => {
-    if (recaptchaRef.current) {
-      recaptchaRef.current.clear();
-      recaptchaRef.current = null;
+  const normalizePhoneInput = (raw: string, selectedCountryCode: string): string => {
+    let digits = raw.replace(/\D/g, '');
+    const codeDigits = selectedCountryCode.replace(/\D/g, '');
+
+    if (codeDigits && digits.startsWith(codeDigits) && digits.length > 10) {
+      digits = digits.slice(codeDigits.length);
     }
-    const verifier = new RecaptchaVerifier(auth, 'snackergy-recaptcha-container', {
-      size: 'invisible',
+    if (digits.startsWith('0') && digits.length > 10) {
+      digits = digits.slice(1);
+    }
+    return digits.slice(0, 10);
+  };
+
+  const createFreshRecaptcha = async (visible: boolean): Promise<RecaptchaVerifier> => {
+    clearRecaptcha();
+
+    const host = recaptchaHostRef.current;
+    if (!host) {
+      throw new Error('reCAPTCHA container is not ready. Please try again.');
+    }
+
+    const mountNode = document.createElement('div');
+    host.appendChild(mountNode);
+
+    const verifier = new RecaptchaVerifier(auth, mountNode, {
+      size: visible ? 'normal' : 'invisible',
+      'expired-callback': () => {
+        setErrorMessage('Verification check expired. Please tap Send OTP again.');
+        clearRecaptcha();
+      },
+      'error-callback': () => {
+        setErrorMessage('Security check could not load. Please retry or use Google sign-in.');
+        clearRecaptcha();
+      },
     });
+
     recaptchaRef.current = verifier;
+    await verifier.render();
     return verifier;
   };
 
   const handleGoogleLogin = async () => {
     setErrorMessage(null);
+    setErrorCode(null);
     setPhoneProviderUnavailable(false);
     setLoadingGoogle(true);
     try {
@@ -111,7 +160,13 @@ export function CheckoutAuthModal({
         setErrorMessage('Google sign-in window was closed. Click again to continue.');
       } else if (code === 'auth/popup-blocked') {
         setErrorMessage('Your browser blocked the sign-in popup. Please allow popups and retry.');
+      } else if (code === 'auth/unauthorized-domain') {
+        setErrorCode(code);
+        setErrorMessage(
+          `Add "${window.location.hostname}" to Firebase Console → Authentication → Settings → Authorized domains.`
+        );
       } else {
+        if (code) setErrorCode(code);
         setErrorMessage('Could not complete Google sign-in right now. Please try again.');
       }
     } finally {
@@ -119,12 +174,16 @@ export function CheckoutAuthModal({
     }
   };
 
-  const handleSendOtp = async (e: FormEvent) => {
-    e.preventDefault();
+  const sendOtp = async (forceVisibleCaptcha = useVisibleCaptcha) => {
     setErrorMessage(null);
+    setErrorCode(null);
     setPhoneProviderUnavailable(false);
 
-    const cleanedDigits = phoneDigits.replace(/\D/g, '');
+    const cleanedDigits = normalizePhoneInput(phoneDigits, countryCode);
+    if (cleanedDigits !== phoneDigits) {
+      setPhoneDigits(cleanedDigits);
+    }
+
     if (cleanedDigits.length < 10) {
       setErrorMessage('Please enter a valid 10-digit mobile number.');
       return;
@@ -134,31 +193,76 @@ export function CheckoutAuthModal({
     setSendingOtp(true);
 
     try {
-      const verifier = ensureRecaptcha();
+      auth.useDeviceLanguage();
+      const verifier = await createFreshRecaptcha(forceVisibleCaptcha);
       const confirmation = await signInWithPhoneNumber(auth, fullNumber, verifier);
       setConfirmationResult(confirmation);
       setResendCooldown(30);
     } catch (error) {
-      const code = (error as { code?: string })?.code ?? '';
-      if (
-        code === 'auth/operation-not-allowed' ||
-        code === 'auth/configuration-not-found' ||
-        code === 'auth/billing-not-enabled'
-      ) {
+      console.error('Firebase Phone OTP error:', error);
+      clearRecaptcha();
+
+      const firebaseError = error as { code?: string; message?: string };
+      const code = firebaseError?.code ?? '';
+      const rawMessage = firebaseError?.message ?? '';
+      if (code) setErrorCode(code);
+
+      if (code === 'auth/billing-not-enabled') {
         setPhoneProviderUnavailable(true);
         setErrorMessage(
-          'Phone OTP sign-in needs to be enabled in Firebase Console (Authentication → Sign-in method → Phone). You can sign in instantly with Google / Gmail right now.'
+          'Live SMS OTP requires Firebase Blaze billing. On Starter Tier ($0/month), add this number + a 6-digit test code under Firebase Console → Authentication → Sign-in method → Phone → Phone numbers for testing, or sign in instantly with Google.'
+        );
+      } else if (
+        code === 'auth/operation-not-allowed' ||
+        code === 'auth/configuration-not-found'
+      ) {
+        setPhoneProviderUnavailable(true);
+        if (rawMessage.toLowerCase().includes('region') || rawMessage.toLowerCase().includes('sms')) {
+          setErrorMessage(
+            'SMS is blocked for this region. In Firebase Console, open Authentication → Settings → SMS region policy and allow India (+91), or use a test phone number / Google sign-in.'
+          );
+        } else {
+          setErrorMessage(
+            'Phone sign-in is not saved/enabled yet in Firebase Console (Authentication → Sign-in method → Phone → Enable → Save). Also allow India (+91) under Authentication → Settings → SMS region policy.'
+          );
+        }
+      } else if (code === 'auth/unauthorized-domain') {
+        setPhoneProviderUnavailable(true);
+        setErrorMessage(
+          `This domain ("${window.location.hostname}") is not authorized for OTP. Add it in Firebase Console → Authentication → Settings → Authorized domains.`
         );
       } else if (code === 'auth/invalid-phone-number') {
-        setErrorMessage('That phone number format looks invalid. Check the digits and try again.');
-      } else if (code === 'auth/too-many-requests') {
-        setErrorMessage('Too many OTP requests from this device. Please wait a minute or use Google.');
+        setErrorMessage('That phone number format looks invalid. Enter 10 digits without spaces or country code.');
+      } else if (code === 'auth/too-many-requests' || code === 'auth/quota-exceeded') {
+        setPhoneProviderUnavailable(true);
+        setErrorMessage(
+          'Too many OTP requests or daily SMS limit reached for this project. Wait a bit, use a Firebase test phone number, or continue with Google.'
+        );
+      } else if (
+        code === 'auth/captcha-check-failed' ||
+        code === 'auth/invalid-app-credential' ||
+        code === 'auth/missing-client-identifier' ||
+        code === 'auth/app-not-authorized'
+      ) {
+        setUseVisibleCaptcha(true);
+        setPhoneProviderUnavailable(true);
+        setErrorMessage(
+          'reCAPTCHA verification could not complete automatically. Tap "Send 6-Digit OTP" again to complete the checkbox check, or continue with Google.'
+        );
       } else {
-        setErrorMessage('Unable to send SMS OTP right now. Please try again or continue with Google.');
+        setPhoneProviderUnavailable(true);
+        setErrorMessage(
+          'Unable to send SMS OTP right now. Check that Phone sign-in is saved in Firebase Console, or continue instantly with Google.'
+        );
       }
     } finally {
       setSendingOtp(false);
     }
+  };
+
+  const handleSendOtp = async (e: FormEvent) => {
+    e.preventDefault();
+    await sendOtp();
   };
 
   const handleVerifyOtp = async (e: FormEvent) => {
@@ -172,9 +276,11 @@ export function CheckoutAuthModal({
     }
 
     setErrorMessage(null);
+    setErrorCode(null);
     setVerifyingOtp(true);
     try {
       const credential = await confirmationResult.confirm(cleanedOtp);
+      clearRecaptcha();
       try {
         await syncUserProfile(credential.user);
       } catch {
@@ -182,9 +288,11 @@ export function CheckoutAuthModal({
       }
       onAuthSuccess(credential.user);
     } catch (error) {
+      console.error('Firebase OTP verification error:', error);
       const code = (error as { code?: string })?.code ?? '';
+      if (code) setErrorCode(code);
       if (code === 'auth/invalid-verification-code') {
-        setErrorMessage('Incorrect OTP code. Please double-check your SMS and try again.');
+        setErrorMessage('Incorrect OTP code. Please double-check your 6-digit code and try again.');
       } else if (code === 'auth/code-expired') {
         setErrorMessage('That OTP has expired. Tap Resend OTP to get a fresh code.');
       } else {
@@ -204,7 +312,7 @@ export function CheckoutAuthModal({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-md bg-[#FAF9F6] rounded-2xl border border-[#171918]/12 shadow-2xl overflow-hidden"
+        className="w-full max-w-md bg-[#FAF9F6] rounded-2xl border border-[#171918]/12 shadow-2xl overflow-hidden max-h-[92vh] overflow-y-auto"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Modal Header */}
@@ -250,6 +358,8 @@ export function CheckoutAuthModal({
               onClick={() => {
                 setActiveTab('google');
                 setErrorMessage(null);
+                setErrorCode(null);
+                clearRecaptcha();
               }}
               className={`py-2.5 px-3 rounded-lg text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap cursor-pointer ${
                 activeTab === 'google'
@@ -266,6 +376,7 @@ export function CheckoutAuthModal({
               onClick={() => {
                 setActiveTab('phone');
                 setErrorMessage(null);
+                setErrorCode(null);
               }}
               className={`py-2.5 px-3 rounded-lg text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap cursor-pointer ${
                 activeTab === 'phone'
@@ -326,6 +437,7 @@ export function CheckoutAuthModal({
                 onClick={() => {
                   setActiveTab('phone');
                   setErrorMessage(null);
+                  setErrorCode(null);
                 }}
                 className="w-full h-11 px-4 rounded-xl border border-[#171918]/12 bg-transparent text-xs font-semibold text-[#171918] hover:bg-[#171918]/5 transition-colors flex items-center justify-center gap-2 cursor-pointer"
               >
@@ -360,10 +472,13 @@ export function CheckoutAuthModal({
                         id="otp-phone-input"
                         type="tel"
                         inputMode="numeric"
-                        maxLength={10}
+                        autoComplete="tel-national"
+                        maxLength={16}
                         required
                         value={phoneDigits}
-                        onChange={(e) => setPhoneDigits(e.target.value.replace(/\D/g, '').slice(0, 10))}
+                        onChange={(e) =>
+                          setPhoneDigits(normalizePhoneInput(e.target.value, countryCode))
+                        }
                         placeholder="9876543210"
                         className="flex-1 px-3.5 py-2.5 text-sm font-mono bg-white border border-[#171918]/15 rounded-lg text-[#171918] placeholder:font-sans focus:outline-none focus:border-[#007A6E]"
                       />
@@ -391,9 +506,11 @@ export function CheckoutAuthModal({
                     <button
                       type="button"
                       onClick={() => {
+                        clearRecaptcha();
                         setConfirmationResult(null);
                         setOtpDigits('');
                         setErrorMessage(null);
+                        setErrorCode(null);
                       }}
                       className="text-[#007A6E] font-medium hover:underline cursor-pointer"
                     >
@@ -433,11 +550,13 @@ export function CheckoutAuthModal({
                     ) : (
                       <button
                         type="button"
-                        onClick={handleSendOtp}
+                        onClick={() => {
+                          void sendOtp();
+                        }}
                         disabled={sendingOtp}
                         className="text-[#007A6E] font-semibold hover:underline cursor-pointer"
                       >
-                        Resend OTP
+                        {sendingOtp ? 'Resending OTP...' : 'Resend OTP'}
                       </button>
                     )}
                   </div>
@@ -447,8 +566,13 @@ export function CheckoutAuthModal({
           )}
 
           {errorMessage && (
-            <div className="p-3.5 rounded-xl bg-[#FEF2F2] border border-[#FECACA] text-xs text-[#991B1B] space-y-2.5">
+            <div className="p-3.5 rounded-xl bg-[#FEF2F2] border border-[#FECACA] text-xs text-[#991B1B] space-y-2">
               <p className="leading-relaxed">{errorMessage}</p>
+              {errorCode && (
+                <p className="font-mono text-[11px] text-[#B91C1C]/80">
+                  Firebase code: {errorCode}
+                </p>
+              )}
               {phoneProviderUnavailable && (
                 <button
                   type="button"
@@ -465,8 +589,11 @@ export function CheckoutAuthModal({
             </div>
           )}
 
-          {/* Invisible reCAPTCHA anchor for Firebase Phone Auth */}
-          <div id="snackergy-recaptcha-container" />
+          {/* Dynamic reCAPTCHA host container for Firebase Phone Auth */}
+          <div
+            ref={recaptchaHostRef}
+            className={useVisibleCaptcha ? 'flex justify-center pt-1' : undefined}
+          />
 
           <div className="pt-3 border-t border-[#171918]/10 flex items-center justify-center gap-1.5 text-[11px] text-[#5C6360]">
             <Lock className="w-3 h-3 shrink-0" aria-hidden="true" />

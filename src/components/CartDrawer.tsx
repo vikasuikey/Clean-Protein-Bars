@@ -1,6 +1,18 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import type { User } from 'firebase/auth';
-import { ArrowLeft, CheckCircle2, LogOut, Minus, Plus, ShoppingBag, Trash2, X } from 'lucide-react';
+import {
+  ArrowLeft,
+  CheckCircle2,
+  LogOut,
+  MapPin,
+  Minus,
+  Pencil,
+  Plus,
+  ShoppingBag,
+  Trash2,
+  UserCheck,
+  X,
+} from 'lucide-react';
 import {
   FREE_SHIPPING_THRESHOLD,
   PROMO_CODES,
@@ -14,10 +26,13 @@ interface CartDrawerProps {
   items: CartItem[];
   promoCode: string | null;
   user: User | null;
+  savedCustomerShipping: ShippingDetails | null;
+  customerProfileLoading: boolean;
   autoAdvanceCheckout: boolean;
   onAutoAdvanceConsumed: () => void;
   onRequestCheckoutAuth: (orderTotal: number, itemCount: number) => void;
   onSignOut: () => void;
+  onSaveCustomerDetails: (shipping: ShippingDetails) => Promise<ShippingDetails>;
   onClose: () => void;
   onUpdateQuantity: (lineId: string, delta: number) => void;
   onRemoveItem: (lineId: string) => void;
@@ -32,10 +47,13 @@ export function CartDrawer({
   items,
   promoCode,
   user,
+  savedCustomerShipping,
+  customerProfileLoading,
   autoAdvanceCheckout,
   onAutoAdvanceConsumed,
   onRequestCheckoutAuth,
   onSignOut,
+  onSaveCustomerDetails,
   onClose,
   onUpdateQuantity,
   onRemoveItem,
@@ -53,6 +71,8 @@ export function CartDrawer({
     city: '',
     pinCode: '',
   });
+  const [isEditingDelivery, setIsEditingDelivery] = useState(false);
+  const [savingCustomerDetails, setSavingCustomerDetails] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [submittingOrder, setSubmittingOrder] = useState(false);
   const [confirmedOrder, setConfirmedOrder] = useState<OrderRecord | null>(null);
@@ -81,15 +101,40 @@ export function CartDrawer({
     }
   }, [isOpen, user, autoAdvanceCheckout, items.length, onAutoAdvanceConsumed]);
 
-  // Pre-fill customer name & phone from verified Firebase user
+  // Auto-fill from saved Firestore customer profile or Gmail/Phone auth info
   useEffect(() => {
-    if (!user) return;
-    setShipping((prev) => ({
-      ...prev,
-      fullName: prev.fullName || user.displayName || '',
-      phone: prev.phone || (user.phoneNumber ? user.phoneNumber.replace(/\D/g, '').slice(-10) : ''),
-    }));
-  }, [user]);
+    if (!user) {
+      setShipping({
+        fullName: '',
+        phone: '',
+        address: '',
+        city: '',
+        pinCode: '',
+      });
+      setIsEditingDelivery(false);
+      setFormError(null);
+      return;
+    }
+
+    if (savedCustomerShipping) {
+      setShipping({ ...savedCustomerShipping });
+      setIsEditingDelivery(false);
+      setFormError(null);
+      return;
+    }
+
+    if (!customerProfileLoading) {
+      setShipping((prev) => ({
+        fullName: prev.fullName || user.displayName || '',
+        phone:
+          prev.phone ||
+          (user.phoneNumber ? user.phoneNumber.replace(/\D/g, '').slice(-10) : ''),
+        address: prev.address,
+        city: prev.city,
+        pinCode: prev.pinCode,
+      }));
+    }
+  }, [user, savedCustomerShipping, customerProfileLoading]);
 
   // If user signs out while on checkout step, return to bag
   useEffect(() => {
@@ -140,6 +185,57 @@ export function CartDrawer({
     setPromoInput('');
   };
 
+  const validateShipping = (details: ShippingDetails): ShippingDetails | null => {
+    const digitsOnlyPhone = details.phone.replace(/\D/g, '');
+    const digitsOnlyPin = details.pinCode.replace(/\D/g, '');
+
+    if (!details.fullName.trim() || !details.address.trim() || !details.city.trim()) {
+      setFormError('Please fill in your name, delivery address, and city.');
+      return null;
+    }
+    if (details.address.trim().length < 3) {
+      setFormError('Please enter a complete street address / flat & landmark.');
+      return null;
+    }
+    if (digitsOnlyPhone.length < 10) {
+      setFormError('Please enter a valid 10-digit Indian mobile number.');
+      return null;
+    }
+    if (digitsOnlyPin.length !== 6) {
+      setFormError('Please enter a valid 6-digit Indian PIN code.');
+      return null;
+    }
+
+    return {
+      fullName: details.fullName.trim(),
+      phone: digitsOnlyPhone.slice(-10),
+      address: details.address.trim(),
+      city: details.city.trim(),
+      pinCode: digitsOnlyPin,
+    };
+  };
+
+  const handleSaveCustomerClick = async () => {
+    setFormError(null);
+    if (!user) {
+      onRequestCheckoutAuth(total, totalItemCount);
+      return;
+    }
+    const validated = validateShipping(shipping);
+    if (!validated) return;
+
+    setSavingCustomerDetails(true);
+    try {
+      const saved = await onSaveCustomerDetails(validated);
+      setShipping(saved);
+      setIsEditingDelivery(false);
+    } catch {
+      setFormError('Could not save your customer details right now. Please try again.');
+    } finally {
+      setSavingCustomerDetails(false);
+    }
+  };
+
   const handleCheckoutSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setFormError(null);
@@ -149,21 +245,10 @@ export function CartDrawer({
       return;
     }
 
-    const digitsOnlyPhone = shipping.phone.replace(/\D/g, '');
-    const digitsOnlyPin = shipping.pinCode.replace(/\D/g, '');
-
-    if (!shipping.fullName.trim() || !shipping.address.trim() || !shipping.city.trim()) {
-      setFormError('Please fill in your name, delivery address, and city.');
-      return;
-    }
-    if (digitsOnlyPhone.length < 10) {
-      setFormError('Please enter a valid 10-digit Indian mobile number.');
-      return;
-    }
-    if (digitsOnlyPin.length !== 6) {
-      setFormError('Please enter a valid 6-digit Indian PIN code.');
-      return;
-    }
+    const activeShipping =
+      savedCustomerShipping && !isEditingDelivery ? savedCustomerShipping : shipping;
+    const validated = validateShipping(activeShipping);
+    if (!validated) return;
 
     const randomCode = Math.floor(100000 + Math.random() * 900000);
     const newOrder: OrderRecord = {
@@ -177,16 +262,13 @@ export function CartDrawer({
       promoCode: promoApplicable ? promoCode : null,
       shippingFee,
       total,
-      shipping: {
-        ...shipping,
-        phone: digitsOnlyPhone.slice(-10),
-        pinCode: digitsOnlyPin,
-      },
+      shipping: validated,
     };
 
     setSubmittingOrder(true);
     try {
       await onPlaceOrder(newOrder);
+      setIsEditingDelivery(false);
       setConfirmedOrder(newOrder);
       setStep('confirmed');
     } catch {
@@ -500,87 +582,169 @@ export function CartDrawer({
                 </div>
               </div>
 
-              <div className="space-y-3.5">
-                <p className="text-xs font-semibold text-[#171918]">Delivery Details</p>
-
-                <div>
-                  <label htmlFor="ship-name" className="block text-xs text-[#5C6360] mb-1">
-                    Full Name
-                  </label>
-                  <input
-                    id="ship-name"
-                    type="text"
-                    required
-                    value={shipping.fullName}
-                    onChange={(e) => setShipping({ ...shipping, fullName: e.target.value })}
-                    placeholder="e.g., Aarav Sharma"
-                    className="w-full px-3.5 py-2.5 text-sm bg-white border border-[#171918]/15 rounded-lg text-[#171918] focus:outline-none focus:border-[#007A6E]"
-                  />
+              {/* DELIVERY DETAILS: Auto-filled & hidden when already registered; New Customer registration form otherwise */}
+              {customerProfileLoading ? (
+                <div className="p-4 rounded-xl bg-white border border-[#171918]/10 text-xs text-[#5C6360]">
+                  Loading your saved customer details...
                 </div>
+              ) : savedCustomerShipping && !isEditingDelivery ? (
+                <div className="p-4 rounded-xl bg-white border border-[#007A6E]/25 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 text-xs font-semibold text-[#007A6E]">
+                      <UserCheck className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                      <span>Saved Customer Delivery Details</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShipping({ ...savedCustomerShipping });
+                        setFormError(null);
+                        setIsEditingDelivery(true);
+                      }}
+                      className="inline-flex items-center gap-1 text-xs font-medium text-[#5C6360] hover:text-[#171918] cursor-pointer"
+                    >
+                      <Pencil className="w-3 h-3" aria-hidden="true" />
+                      <span>Edit</span>
+                    </button>
+                  </div>
 
-                <div>
-                  <label htmlFor="ship-phone" className="block text-xs text-[#5C6360] mb-1">
-                    Mobile Number (for delivery updates)
-                  </label>
-                  <input
-                    id="ship-phone"
-                    type="tel"
-                    required
-                    value={shipping.phone}
-                    onChange={(e) => setShipping({ ...shipping, phone: e.target.value })}
-                    placeholder="98765 43210"
-                    className="w-full px-3.5 py-2.5 text-sm bg-white border border-[#171918]/15 rounded-lg text-[#171918] focus:outline-none focus:border-[#007A6E]"
-                  />
+                  <div className="text-xs text-[#171918] space-y-1">
+                    <p className="font-semibold text-sm">{savedCustomerShipping.fullName}</p>
+                    <p className="font-mono text-[#4A504D]">+91 {savedCustomerShipping.phone}</p>
+                    <p className="text-[#4A504D] leading-relaxed flex items-start gap-1.5 pt-0.5">
+                      <MapPin className="w-3.5 h-3.5 text-[#007A6E] shrink-0 mt-0.5" aria-hidden="true" />
+                      <span>
+                        {savedCustomerShipping.address}, {savedCustomerShipping.city} —{' '}
+                        <span className="font-mono">{savedCustomerShipping.pinCode}</span>
+                      </span>
+                    </p>
+                  </div>
                 </div>
+              ) : (
+                <div className="space-y-3.5">
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <p className="text-xs font-semibold text-[#171918]">
+                        {savedCustomerShipping
+                          ? 'Update Delivery Details'
+                          : 'New Customer Registration · Delivery Details'}
+                      </p>
+                      <p className="text-[11px] text-[#5C6360] mt-0.5">
+                        {savedCustomerShipping
+                          ? 'Changes will be saved to your customer profile.'
+                          : 'Fill in once — we save your details automatically for future orders.'}
+                      </p>
+                    </div>
+                    {savedCustomerShipping && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShipping({ ...savedCustomerShipping });
+                          setFormError(null);
+                          setIsEditingDelivery(false);
+                        }}
+                        className="text-xs font-medium text-[#5C6360] hover:text-[#171918] shrink-0 cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                    )}
+                  </div>
 
-                <div>
-                  <label htmlFor="ship-address" className="block text-xs text-[#5C6360] mb-1">
-                    Street Address / Flat &amp; Landmark
-                  </label>
-                  <textarea
-                    id="ship-address"
-                    rows={2}
-                    required
-                    value={shipping.address}
-                    onChange={(e) => setShipping({ ...shipping, address: e.target.value })}
-                    placeholder="House / Flat no., Road, Area"
-                    className="w-full px-3.5 py-2.5 text-sm bg-white border border-[#171918]/15 rounded-lg text-[#171918] focus:outline-none focus:border-[#007A6E] resize-none"
-                  />
-                </div>
-
-                <div className="grid grid-cols-2 gap-3">
                   <div>
-                    <label htmlFor="ship-city" className="block text-xs text-[#5C6360] mb-1">
-                      City
+                    <label htmlFor="ship-name" className="block text-xs text-[#5C6360] mb-1">
+                      Full Name
                     </label>
                     <input
-                      id="ship-city"
+                      id="ship-name"
                       type="text"
                       required
-                      value={shipping.city}
-                      onChange={(e) => setShipping({ ...shipping, city: e.target.value })}
-                      placeholder="Bengaluru"
+                      value={shipping.fullName}
+                      onChange={(e) => setShipping({ ...shipping, fullName: e.target.value })}
+                      placeholder="e.g., Aarav Sharma"
                       className="w-full px-3.5 py-2.5 text-sm bg-white border border-[#171918]/15 rounded-lg text-[#171918] focus:outline-none focus:border-[#007A6E]"
                     />
                   </div>
+
                   <div>
-                    <label htmlFor="ship-pin" className="block text-xs text-[#5C6360] mb-1">
-                      PIN Code
+                    <label htmlFor="ship-phone" className="block text-xs text-[#5C6360] mb-1">
+                      Mobile Number (for delivery updates)
                     </label>
                     <input
-                      id="ship-pin"
-                      type="text"
+                      id="ship-phone"
+                      type="tel"
                       inputMode="numeric"
-                      maxLength={6}
                       required
-                      value={shipping.pinCode}
-                      onChange={(e) => setShipping({ ...shipping, pinCode: e.target.value })}
-                      placeholder="560038"
-                      className="w-full px-3.5 py-2.5 text-sm font-mono bg-white border border-[#171918]/15 rounded-lg text-[#171918] focus:outline-none focus:border-[#007A6E]"
+                      value={shipping.phone}
+                      onChange={(e) => setShipping({ ...shipping, phone: e.target.value })}
+                      placeholder="98765 43210"
+                      className="w-full px-3.5 py-2.5 text-sm bg-white border border-[#171918]/15 rounded-lg text-[#171918] focus:outline-none focus:border-[#007A6E]"
                     />
                   </div>
+
+                  <div>
+                    <label htmlFor="ship-address" className="block text-xs text-[#5C6360] mb-1">
+                      Street Address / Flat &amp; Landmark
+                    </label>
+                    <textarea
+                      id="ship-address"
+                      rows={2}
+                      required
+                      value={shipping.address}
+                      onChange={(e) => setShipping({ ...shipping, address: e.target.value })}
+                      placeholder="House / Flat no., Road, Area"
+                      className="w-full px-3.5 py-2.5 text-sm bg-white border border-[#171918]/15 rounded-lg text-[#171918] focus:outline-none focus:border-[#007A6E] resize-none"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label htmlFor="ship-city" className="block text-xs text-[#5C6360] mb-1">
+                        City
+                      </label>
+                      <input
+                        id="ship-city"
+                        type="text"
+                        required
+                        value={shipping.city}
+                        onChange={(e) => setShipping({ ...shipping, city: e.target.value })}
+                        placeholder="Bengaluru"
+                        className="w-full px-3.5 py-2.5 text-sm bg-white border border-[#171918]/15 rounded-lg text-[#171918] focus:outline-none focus:border-[#007A6E]"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="ship-pin" className="block text-xs text-[#5C6360] mb-1">
+                        PIN Code
+                      </label>
+                      <input
+                        id="ship-pin"
+                        type="text"
+                        inputMode="numeric"
+                        maxLength={6}
+                        required
+                        value={shipping.pinCode}
+                        onChange={(e) => setShipping({ ...shipping, pinCode: e.target.value })}
+                        placeholder="560038"
+                        className="w-full px-3.5 py-2.5 text-sm font-mono bg-white border border-[#171918]/15 rounded-lg text-[#171918] focus:outline-none focus:border-[#007A6E]"
+                      />
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void handleSaveCustomerClick();
+                    }}
+                    disabled={savingCustomerDetails}
+                    className="w-full h-10 px-4 rounded-lg border border-[#007A6E] text-[#007A6E] text-xs font-semibold hover:bg-[#007A6E]/8 transition-colors cursor-pointer disabled:opacity-60"
+                  >
+                    {savingCustomerDetails
+                      ? 'Saving Customer Details...'
+                      : savedCustomerShipping
+                        ? 'Save Updated Details'
+                        : 'Save & Register Customer Details'}
+                  </button>
                 </div>
-              </div>
+              )}
 
               {formError && (
                 <p className="text-xs text-[#B91C1C] bg-[#FEE2E2] px-3 py-2 rounded-lg">

@@ -33,6 +33,10 @@
           "enum": ["google", "phone"],
           "description": "Primary authentication provider used at checkout."
         },
+        "savedShipping": {
+          "type": "object",
+          "description": "Saved customer delivery details (fullName, phone, address, city, pinCode) registered for returning checkout."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",

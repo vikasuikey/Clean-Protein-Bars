@@ -18,10 +18,13 @@ import { SNACKERGY_PRODUCTS, type PackOption, type Product } from './data/produc
 import {
   auth,
   fetchUserOrders,
+  fetchUserProfile,
+  isCompleteShippingDetails,
+  saveCustomerShippingDetails,
   saveOrderToFirestore,
   syncUserProfile,
 } from './lib/firebase';
-import type { CartItem, OrderRecord } from './types/cart';
+import type { CartItem, OrderRecord, ShippingDetails } from './types/cart';
 
 const CART_STORAGE_KEY = 'snackergy_cart_v1';
 const ORDERS_STORAGE_KEY = 'snackergy_orders_v1';
@@ -52,6 +55,8 @@ export default function App() {
   // Firebase Authentication readiness & user state
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<User | null>(null);
+  const [savedCustomerShipping, setSavedCustomerShipping] = useState<ShippingDetails | null>(null);
+  const [customerProfileLoading, setCustomerProfileLoading] = useState(false);
 
   // Instant checkout login modal state
   const [authModalOpen, setAuthModalOpen] = useState(false);
@@ -69,36 +74,68 @@ export default function App() {
     return unsubscribe;
   }, []);
 
-  // Load persisted Firestore orders once authenticated
+  // Load persisted Firestore customer profile & orders once authenticated
   const userId = user?.uid;
   useEffect(() => {
-    if (!authReady || !userId) return;
-    let cancelled = false;
+    if (!authReady) return;
+    if (!user || !userId) {
+      setSavedCustomerShipping(null);
+      setCustomerProfileLoading(false);
+      return;
+    }
 
-    const loadOrders = async () => {
+    let cancelled = false;
+    setCustomerProfileLoading(true);
+
+    const loadCustomerData = async () => {
       try {
-        const cloudOrders = await fetchUserOrders(userId);
+        const [profileRes, ordersRes] = await Promise.allSettled([
+          fetchUserProfile(userId),
+          fetchUserOrders(userId),
+        ]);
         if (cancelled) return;
-        setOrders((localOrders) => {
-          const seen = new Set(cloudOrders.map((o) => o.orderId));
-          const merged = [
-            ...cloudOrders,
-            ...localOrders.filter((o) => !seen.has(o.orderId)),
-          ];
-          return merged.sort(
-            (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
-          );
-        });
-      } catch {
-        // Structured Firestore error already logged by handleFirestoreError
+
+        const cloudOrders =
+          ordersRes.status === 'fulfilled' ? ordersRes.value : [];
+
+        if (cloudOrders.length > 0) {
+          setOrders((localOrders) => {
+            const seen = new Set(cloudOrders.map((o) => o.orderId));
+            const merged = [
+              ...cloudOrders,
+              ...localOrders.filter((o) => !seen.has(o.orderId)),
+            ];
+            return merged.sort(
+              (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+            );
+          });
+        }
+
+        const profile = profileRes.status === 'fulfilled' ? profileRes.value : null;
+        if (profile?.savedShipping && isCompleteShippingDetails(profile.savedShipping)) {
+          setSavedCustomerShipping(profile.savedShipping);
+        } else if (
+          cloudOrders.length > 0 &&
+          isCompleteShippingDetails(cloudOrders[0].shipping)
+        ) {
+          const latestShipping = cloudOrders[0].shipping;
+          setSavedCustomerShipping(latestShipping);
+          void saveCustomerShippingDetails(user, latestShipping).catch(() => undefined);
+        } else {
+          setSavedCustomerShipping(null);
+        }
+      } finally {
+        if (!cancelled) {
+          setCustomerProfileLoading(false);
+        }
       }
     };
 
-    void loadOrders();
+    void loadCustomerData();
     return () => {
       cancelled = true;
     };
-  }, [authReady, userId]);
+  }, [authReady, user, userId]);
 
   useEffect(() => {
     try {
@@ -225,15 +262,36 @@ export default function App() {
   const handleSignOut = async () => {
     try {
       await signOut(auth);
+      setSavedCustomerShipping(null);
       setToastMessage('Signed out');
     } catch {
       // ignore sign-out errors
     }
   };
 
+  const handleSaveCustomerDetails = async (
+    shippingDetails: ShippingDetails
+  ): Promise<ShippingDetails> => {
+    if (!user) {
+      throw new Error('Please sign in first to save customer details.');
+    }
+    const saved = await saveCustomerShippingDetails(user, shippingDetails);
+    setSavedCustomerShipping(saved);
+    setToastMessage('Customer details saved for faster checkout');
+    return saved;
+  };
+
   const handlePlaceOrder = async (newOrder: OrderRecord) => {
     if (user) {
-      await syncUserProfile(user).catch(() => undefined);
+      const saved = await saveCustomerShippingDetails(user, newOrder.shipping).catch(
+        async () => {
+          await syncUserProfile(user).catch(() => undefined);
+          return null;
+        }
+      );
+      if (saved) {
+        setSavedCustomerShipping(saved);
+      }
       await saveOrderToFirestore(newOrder, user);
     }
     setOrders((prev) => [newOrder, ...prev]);
@@ -314,10 +372,13 @@ export default function App() {
         items={cartItems}
         promoCode={promoCode}
         user={user}
+        savedCustomerShipping={savedCustomerShipping}
+        customerProfileLoading={customerProfileLoading}
         autoAdvanceCheckout={autoAdvanceCheckout}
         onAutoAdvanceConsumed={handleAutoAdvanceConsumed}
         onRequestCheckoutAuth={handleRequestCheckoutAuth}
         onSignOut={handleSignOut}
+        onSaveCustomerDetails={handleSaveCustomerDetails}
         onClose={() => setCartOpen(false)}
         onUpdateQuantity={handleUpdateQuantity}
         onRemoveItem={handleRemoveItem}
