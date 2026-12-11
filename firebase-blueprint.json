@@ -82,8 +82,8 @@
         },
         "status": {
           "type": "string",
-          "enum": ["Confirmed — Preparing Shipment"],
-          "description": "Initial order lifecycle status."
+          "enum": ["Confirmed — Preparing Shipment", "Packed & Dispatched", "Delivered"],
+          "description": "Order fulfillment lifecycle status."
         },
         "paymentMethod": {
           "type": "string",
@@ -140,16 +140,40 @@
         "shipping",
         "createdAt"
       ]
+    },
+    "AdminSecuritySetting": {
+      "title": "AdminSecuritySetting",
+      "description": "Admin console PIN hash stored strictly for the verified store owner.",
+      "type": "object",
+      "properties": {
+        "pinHash": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]{64}$",
+          "description": "SHA-256 hex digest of the 4-digit admin PIN."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last PIN update."
+        }
+      },
+      "required": ["pinHash", "updatedAt"]
     }
   },
   "firestore": {
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },
-      "description": "Private customer profile documents keyed by Firebase Auth UID. Strictly restricted to owner read/write."
+      "description": "Private customer profile documents keyed by Firebase Auth UID. Strictly restricted to owner and verified store admin."
     },
     "/orders/{orderId}": {
       "schema": { "$ref": "#/entities/Order" },
-      "description": "Customer order documents keyed by SNK-XXXX order ID. Strictly scoped to authenticated order owner."
+      "description": "Customer order documents keyed by SNK-XXXX order ID. Owner-scoped for customers; full list and status updates for verified store admin."
+    },
+    "/adminSettings/{settingId}": {
+      "schema": { "$ref": "#/entities/AdminSecuritySetting" },
+      "description": "Store admin PIN configuration strictly restricted to the verified admin email."
     }
   }
 }

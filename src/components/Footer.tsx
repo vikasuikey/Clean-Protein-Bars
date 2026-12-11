@@ -1,13 +1,17 @@
+import { Lock } from 'lucide-react';
+
 interface FooterProps {
   onOpenOrderTracker: () => void;
   onOpenCustomBox: () => void;
   onOpenInstallGuide: () => void;
+  onOpenAdmin: () => void;
 }
 
 export function Footer({
   onOpenOrderTracker,
   onOpenCustomBox,
   onOpenInstallGuide,
+  onOpenAdmin,
 }: FooterProps) {
   return (
     <footer id="contact" className="bg-[#FAF9F6] pt-14 pb-24 md:pb-10">
@@ -117,7 +121,17 @@ export function Footer({
 
         <div className="pt-7 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 text-xs text-[#5C6360]">
           <p>© {new Date().getFullYear()} Snackergy Foods Pvt. Ltd. Made with intention in India.</p>
-          <p>Secure payments via UPI · Cards · Razorpay · Cash on Delivery</p>
+          <div className="flex flex-wrap items-center gap-4">
+            <p>Secure payments via UPI · Cards · Razorpay · Cash on Delivery</p>
+            <button
+              type="button"
+              onClick={onOpenAdmin}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-[#171918]/12 text-[#5C6360] hover:text-[#171918] hover:border-[#171918]/30 transition-colors cursor-pointer"
+            >
+              <Lock className="w-3 h-3" aria-hidden="true" />
+              <span>Admin</span>
+            </button>
+          </div>
         </div>
       </div>
     </footer>

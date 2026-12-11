@@ -23,10 +23,17 @@ export interface ShippingDetails {
   pinCode: string;
 }
 
+export type OrderStatus =
+  | 'Confirmed — Preparing Shipment'
+  | 'Packed & Dispatched'
+  | 'Delivered';
+
 export interface OrderRecord {
   orderId: string;
+  userId?: string;
+  customerEmail?: string;
   createdAt: string;
-  status: 'Confirmed — Preparing Shipment';
+  status: OrderStatus;
   paymentMethod: PaymentMethod;
   items: CartItem[];
   subtotal: number;

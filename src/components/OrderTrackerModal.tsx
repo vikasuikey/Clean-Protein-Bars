@@ -145,8 +145,16 @@ export function OrderTrackerModal({
                 {[
                   { label: 'Order Confirmed', done: true },
                   { label: 'Freshly Packed in Bengaluru Kitchen', done: true },
-                  { label: 'Courier Pickup & Pan-India Transit', done: false },
-                  { label: `Delivered to ${selectedOrder.shipping.city} (${selectedOrder.shipping.pinCode})`, done: false },
+                  {
+                    label: 'Courier Pickup & Pan-India Transit',
+                    done:
+                      selectedOrder.status === 'Packed & Dispatched' ||
+                      selectedOrder.status === 'Delivered',
+                  },
+                  {
+                    label: `Delivered to ${selectedOrder.shipping.city} (${selectedOrder.shipping.pinCode})`,
+                    done: selectedOrder.status === 'Delivered',
+                  },
                 ].map((stage) => (
                   <li key={stage.label} className="flex items-center gap-2.5">
                     <span

@@ -20,7 +20,18 @@ import {
   where,
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
-import type { OrderRecord, ShippingDetails } from '../types/cart';
+import type { OrderRecord, OrderStatus, ShippingDetails } from '../types/cart';
+
+export const ADMIN_EMAIL = 'vikasuikey123@gmail.com';
+export const DEFAULT_ADMIN_PIN = '2026';
+
+export function isAdminUser(user: User | null): boolean {
+  return Boolean(
+    user?.email &&
+      user.email.toLowerCase() === ADMIN_EMAIL.toLowerCase() &&
+      user.emailVerified
+  );
+}
 
 const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
@@ -103,6 +114,8 @@ export interface CustomerProfile {
   phone?: string;
   authProvider: 'google' | 'phone';
   savedShipping?: ShippingDetails;
+  createdAt?: string;
+  updatedAt?: string;
 }
 
 export function isCompleteShippingDetails(
@@ -298,6 +311,46 @@ export async function saveOrderToFirestore(order: OrderRecord, user: User): Prom
   }
 }
 
+function normalizeOrderStatus(raw: unknown): OrderStatus {
+  if (raw === 'Packed & Dispatched' || raw === 'Delivered') {
+    return raw;
+  }
+  return 'Confirmed — Preparing Shipment';
+}
+
+function mapOrderDocument(docId: string, data: Record<string, unknown>): OrderRecord {
+  const createdAtVal =
+    data.createdAt instanceof Timestamp
+      ? data.createdAt.toDate().toISOString()
+      : typeof data.createdAt === 'string'
+        ? data.createdAt
+        : new Date().toISOString();
+
+  const rawShipping = (data.shipping ?? {}) as Record<string, unknown>;
+
+  return {
+    orderId: String(data.orderId ?? docId),
+    userId: typeof data.userId === 'string' ? data.userId : undefined,
+    customerEmail: typeof data.customerEmail === 'string' ? data.customerEmail : undefined,
+    createdAt: createdAtVal,
+    status: normalizeOrderStatus(data.status),
+    paymentMethod: data.paymentMethod === 'cod' ? 'cod' : 'upi-card',
+    items: Array.isArray(data.items) ? (data.items as OrderRecord['items']) : [],
+    subtotal: Number(data.subtotal ?? 0),
+    discount: Number(data.discount ?? 0),
+    promoCode: data.promoCode ? String(data.promoCode) : null,
+    shippingFee: Number(data.shippingFee ?? 0),
+    total: Number(data.total ?? 0),
+    shipping: {
+      fullName: String(rawShipping.fullName ?? ''),
+      phone: String(rawShipping.phone ?? ''),
+      address: String(rawShipping.address ?? ''),
+      city: String(rawShipping.city ?? ''),
+      pinCode: String(rawShipping.pinCode ?? ''),
+    },
+  };
+}
+
 export async function fetchUserOrders(uid: string): Promise<OrderRecord[]> {
   const path = 'orders';
   try {
@@ -307,39 +360,115 @@ export async function fetchUserOrders(uid: string): Promise<OrderRecord[]> {
       limit(25)
     );
     const snap = await getDocs(q);
-    const records: OrderRecord[] = snap.docs.map((docSnap) => {
-      const data = docSnap.data();
-      const createdAtVal =
-        data.createdAt instanceof Timestamp
-          ? data.createdAt.toDate().toISOString()
-          : typeof data.createdAt === 'string'
-            ? data.createdAt
-            : new Date().toISOString();
-
-      return {
-        orderId: String(data.orderId ?? docSnap.id),
-        createdAt: createdAtVal,
-        status: 'Confirmed — Preparing Shipment',
-        paymentMethod: data.paymentMethod === 'cod' ? 'cod' : 'upi-card',
-        items: Array.isArray(data.items) ? data.items : [],
-        subtotal: Number(data.subtotal ?? 0),
-        discount: Number(data.discount ?? 0),
-        promoCode: data.promoCode ? String(data.promoCode) : null,
-        shippingFee: Number(data.shippingFee ?? 0),
-        total: Number(data.total ?? 0),
-        shipping: {
-          fullName: String(data.shipping?.fullName ?? ''),
-          phone: String(data.shipping?.phone ?? ''),
-          address: String(data.shipping?.address ?? ''),
-          city: String(data.shipping?.city ?? ''),
-          pinCode: String(data.shipping?.pinCode ?? ''),
-        },
-      };
-    });
+    const records: OrderRecord[] = snap.docs.map((docSnap) =>
+      mapOrderDocument(docSnap.id, docSnap.data() as Record<string, unknown>)
+    );
 
     records.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
     return records;
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function hashAdminPin(pin: string): Promise<string> {
+  const salted = `snackergy-admin-pin::${pin.trim()}`;
+  const encoded = new TextEncoder().encode(salted);
+  const hashBuffer = await crypto.subtle.digest('SHA-256', encoded);
+  return Array.from(new Uint8Array(hashBuffer))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+export async function fetchAdminSecurityPinHash(): Promise<string | null> {
+  const path = 'adminSettings/security';
+  try {
+    const snap = await getDoc(doc(db, 'adminSettings', 'security'));
+    if (!snap.exists()) return null;
+    const hash = snap.data()?.pinHash;
+    return typeof hash === 'string' && /^[a-f0-9]{64}$/.test(hash) ? hash : null;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+export async function saveAdminSecurityPinHash(pinHash: string): Promise<void> {
+  const path = 'adminSettings/security';
+  try {
+    await setDoc(doc(db, 'adminSettings', 'security'), {
+      pinHash,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function fetchAllOrdersAdmin(): Promise<OrderRecord[]> {
+  const path = 'orders';
+  try {
+    const snap = await getDocs(query(collection(db, path), limit(200)));
+    const records = snap.docs.map((docSnap) =>
+      mapOrderDocument(docSnap.id, docSnap.data() as Record<string, unknown>)
+    );
+    records.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+    return records;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function fetchAllCustomersAdmin(): Promise<CustomerProfile[]> {
+  const path = 'users';
+  try {
+    const snap = await getDocs(query(collection(db, path), limit(200)));
+    const customers: CustomerProfile[] = snap.docs.map((docSnap) => {
+      const data = docSnap.data();
+      const rawShipping = data.savedShipping as Partial<ShippingDetails> | undefined;
+      const savedShipping = isCompleteShippingDetails(rawShipping)
+        ? sanitizeShipping(rawShipping)
+        : undefined;
+
+      const createdAtVal =
+        data.createdAt instanceof Timestamp
+          ? data.createdAt.toDate().toISOString()
+          : undefined;
+      const updatedAtVal =
+        data.updatedAt instanceof Timestamp
+          ? data.updatedAt.toDate().toISOString()
+          : undefined;
+
+      return {
+        uid: String(data.uid ?? docSnap.id),
+        displayName: String(data.displayName ?? 'Snackergy Customer'),
+        email: typeof data.email === 'string' ? data.email : undefined,
+        phone: typeof data.phone === 'string' ? data.phone : undefined,
+        authProvider: data.authProvider === 'phone' ? 'phone' : 'google',
+        savedShipping,
+        createdAt: createdAtVal,
+        updatedAt: updatedAtVal,
+      };
+    });
+
+    customers.sort((a, b) => {
+      const timeA = a.updatedAt ? new Date(a.updatedAt).getTime() : 0;
+      const timeB = b.updatedAt ? new Date(b.updatedAt).getTime() : 0;
+      return timeB - timeA;
+    });
+    return customers;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function updateOrderStatusAdmin(
+  orderId: string,
+  status: OrderStatus
+): Promise<void> {
+  const path = `orders/${orderId}`;
+  try {
+    await updateDoc(doc(db, 'orders', orderId), { status });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }

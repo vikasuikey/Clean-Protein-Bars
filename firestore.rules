@@ -24,6 +24,12 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == userId;
     }
 
+    function isAdmin() {
+      return isSignedIn()
+        && request.auth.token.email == 'vikasuikey123@gmail.com'
+        && request.auth.token.email_verified == true;
+    }
+
     function isValidId(id) {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
@@ -112,10 +118,10 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
-    // Private Customer Profiles (PII strictly owner-only; list denied)
+    // Private Customer Profiles (PII strictly owner-only or verified store admin)
     match /users/{userId} {
-      allow get: if isSignedIn() && isValidId(userId) && isOwner(userId);
-      allow list: if false;
+      allow get: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
 
       allow create: if isVerifiedUser()
         && isValidId(userId)
@@ -136,21 +142,43 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // Customer Orders (Strictly owner-scoped get/list; immutable after creation)
+    // Customer Orders (Owner-scoped for shoppers; full read & status update for verified store admin)
     match /orders/{orderId} {
       allow get: if isSignedIn()
         && isValidOrderId(orderId)
-        && existing().userId == request.auth.uid;
+        && (existing().userId == request.auth.uid || isAdmin());
 
       allow list: if isSignedIn()
-        && existing().userId == request.auth.uid;
+        && (existing().userId == request.auth.uid || isAdmin());
 
       allow create: if isVerifiedUser()
         && isValidOrderId(orderId)
         && isValidOrder(incoming(), orderId)
         && incoming().createdAt == request.time;
 
-      allow update: if false;
+      allow update: if isAdmin()
+        && isValidOrderId(orderId)
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status'])
+        && incoming().status is string
+        && incoming().status in ['Confirmed — Preparing Shipment', 'Packed & Dispatched', 'Delivered'];
+
+      allow delete: if false;
+    }
+
+    // Admin Security Settings (Strictly verified store admin only)
+    match /adminSettings/{settingId} {
+      allow get: if isAdmin() && settingId == 'security';
+      allow list: if false;
+
+      allow create, update: if isAdmin()
+        && settingId == 'security'
+        && incoming().keys().hasAll(['pinHash', 'updatedAt'])
+        && incoming().keys().hasOnly(['pinHash', 'updatedAt'])
+        && incoming().pinHash is string
+        && incoming().pinHash.size() == 64
+        && incoming().pinHash.matches('^[a-f0-9]{64}$')
+        && incoming().updatedAt == request.time;
+
       allow delete: if false;
     }
   }

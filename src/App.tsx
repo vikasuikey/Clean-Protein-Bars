@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
 import { Check } from 'lucide-react';
+import { AdminPortalModal } from './components/AdminPortalModal';
 import { CatalogSection } from './components/CatalogSection';
 import { CartDrawer } from './components/CartDrawer';
 import { CheckoutAuthModal } from './components/CheckoutAuthModal';
@@ -25,7 +26,7 @@ import {
   saveOrderToFirestore,
   syncUserProfile,
 } from './lib/firebase';
-import type { CartItem, OrderRecord, ShippingDetails } from './types/cart';
+import type { CartItem, OrderRecord, OrderStatus, ShippingDetails } from './types/cart';
 
 const CART_STORAGE_KEY = 'snackergy_cart_v1';
 const ORDERS_STORAGE_KEY = 'snackergy_orders_v1';
@@ -51,6 +52,7 @@ export default function App() {
   const [cartOpen, setCartOpen] = useState(false);
   const [trackerOpen, setTrackerOpen] = useState(false);
   const [installGuideOpen, setInstallGuideOpen] = useState(false);
+  const [adminOpen, setAdminOpen] = useState(false);
   const [invoiceOrder, setInvoiceOrder] = useState<OrderRecord | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
@@ -349,6 +351,7 @@ export default function App() {
         onOpenOrderTracker={() => setTrackerOpen(true)}
         onOpenCustomBox={() => setSelectedProduct(customMonthlyBoxProduct)}
         onOpenInstallGuide={() => setInstallGuideOpen(true)}
+        onOpenAdmin={() => setAdminOpen(true)}
       />
 
       <MobileBottomNav
@@ -410,8 +413,22 @@ export default function App() {
       {/* Printable Tax Invoice Preview Modal */}
       <InvoicePreviewModal
         order={invoiceOrder}
-        customerEmail={user?.email}
+        customerEmail={invoiceOrder?.customerEmail ?? user?.email}
         onClose={() => setInvoiceOrder(null)}
+      />
+
+      {/* PIN-Protected Store Admin Console */}
+      <AdminPortalModal
+        isOpen={adminOpen}
+        user={user}
+        onClose={() => setAdminOpen(false)}
+        onOpenInvoice={setInvoiceOrder}
+        onOrderStatusChanged={(orderId: string, status: OrderStatus) => {
+          setOrders((prev) =>
+            prev.map((o) => (o.orderId === orderId ? { ...o, status } : o))
+          );
+          setToastMessage(`Order #${orderId} marked as ${status}`);
+        }}
       />
 
       {/* Subtle Feedback Toast */}
