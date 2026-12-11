@@ -203,8 +203,50 @@ export function InvoicePreviewModal({
                 {totalQuantity} {totalQuantity === 1 ? 'pack' : 'packs'}
               </span>
             </div>
+            {order.shipments && order.shipments.length > 0 && (
+              <div className="flex justify-between gap-2">
+                <span className="text-[#5C6360]">Shipments</span>
+                <span className="font-medium text-[#007A6E] text-right">
+                  {order.shipments.length}{' '}
+                  {order.shipments.length === 1 ? 'Shipment' : 'Split Shipments'}
+                </span>
+              </div>
+            )}
           </div>
         </section>
+
+        {/* Fulfillment Shipments Schedule */}
+        {order.shipments && order.shipments.length > 0 && (
+          <section className="p-4 rounded-xl bg-[#FAF9F6] border border-[#171918]/10 space-y-2 text-xs">
+            <p className="text-[11px] font-semibold uppercase tracking-[0.08em] text-[#5C6360]">
+              {order.shipments.length > 1
+                ? `Split Shipments (${order.shipments.length})`
+                : 'Delivery Schedule'}
+            </p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              {order.shipments.map((sh, idx) => (
+                <div
+                  key={sh.shipmentId}
+                  className="p-3 rounded-lg bg-white border border-[#171918]/10 space-y-1"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-[#171918]">
+                      Shipment {idx + 1} ·{' '}
+                      <span className="font-mono text-[#007A6E]">#{sh.shipmentId}</span>
+                    </span>
+                    <span className="font-mono text-[11px] font-semibold text-[#007A6E]">
+                      {sh.etaLabel}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-[#4A504D]">
+                    {sh.expectedDateLabel} · <strong>{sh.status}</strong>
+                  </p>
+                  <p className="text-[10px] text-[#5C6360]">{sh.itemsSummary.join(', ')}</p>
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
 
         {/* Line Items Table */}
         <section className="overflow-x-auto">
@@ -232,7 +274,17 @@ export function InvoicePreviewModal({
                         Mix: {item.customMixSummary}
                       </p>
                     )}
-                    <p className="text-[10px] text-[#5C6360] mt-0.5">HSN: 21069099 · 18% GST incl.</p>
+                    <p className="text-[10px] text-[#5C6360] mt-0.5">
+                      HSN: 21069099 · 18% GST incl.
+                      {(() => {
+                        const matchedSh = order.shipments?.find((sh) =>
+                          sh.itemLineIds.includes(item.lineId)
+                        );
+                        return matchedSh
+                          ? ` · Est. delivery: ${matchedSh.etaLabel} (${matchedSh.expectedDateLabel})`
+                          : '';
+                      })()}
+                    </p>
                   </td>
                   <td className="py-3 px-2 text-[#4A504D] align-top whitespace-nowrap">
                     {item.packLabel}

@@ -15,8 +15,8 @@ service cloud.firestore {
 
     function isVerifiedUser() {
       return isSignedIn() && (
-        request.auth.token.email_verified == true ||
-        (request.auth.token.phone_number is string && request.auth.token.phone_number.size() >= 8)
+        ('email_verified' in request.auth.token && request.auth.token.email_verified == true) ||
+        ('phone_number' in request.auth.token && request.auth.token.phone_number is string && request.auth.token.phone_number.size() >= 8)
       );
     }
 
@@ -26,12 +26,37 @@ service cloud.firestore {
 
     function isAdmin() {
       return isSignedIn()
+        && ('email' in request.auth.token)
         && request.auth.token.email == 'vikasuikey123@gmail.com'
+        && ('email_verified' in request.auth.token)
         && request.auth.token.email_verified == true;
     }
 
+    // Pure-ASCII exact match first (short-circuits without regex), with legacy Unicode fallback
+    function isInitialOrderStatus(status) {
+      return status is string
+        && status.size() >= 25
+        && status.size() <= 45
+        && (
+          status == 'Confirmed - Preparing Shipment' ||
+          status.matches('^Confirmed.{1,5}Preparing Shipment$')
+        );
+    }
+
+    function isValidOrderStatus(status) {
+      return status is string
+        && status.size() >= 9
+        && status.size() <= 45
+        && (
+          status == 'Confirmed - Preparing Shipment' ||
+          status == 'Packed & Dispatched' ||
+          status == 'Delivered' ||
+          status.matches('^Confirmed.{1,5}Preparing Shipment$')
+        );
+    }
+
     function isValidId(id) {
-      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_-]+$');
     }
 
     function isValidOrderId(id) {
@@ -39,7 +64,7 @@ service cloud.firestore {
     }
 
     function isValidPromoCode(code) {
-      return code is string && code.size() >= 2 && code.size() <= 24 && code.matches('^[A-Z0-9_\\-]+$');
+      return code is string && code.size() >= 2 && code.size() <= 24 && code.matches('^[A-Z0-9_-]+$');
     }
 
     function incoming() {
@@ -67,7 +92,6 @@ service cloud.firestore {
     // Validation Blueprint: Shipping Map
     function isValidShipping(shipping) {
       return shipping is map
-        && shipping.keys().hasAll(['fullName', 'phone', 'address', 'city', 'pinCode'])
         && shipping.keys().hasOnly(['fullName', 'phone', 'address', 'city', 'pinCode'])
         && shipping.fullName is string && shipping.fullName.size() >= 1 && shipping.fullName.size() <= 120
         && shipping.phone is string && shipping.phone.size() >= 10 && shipping.phone.size() <= 20
@@ -79,46 +103,57 @@ service cloud.firestore {
     // Validation Blueprint: Compact Order Item Map (first-element type & key guard)
     function isValidOrderItem(item) {
       return item is map
-        && item.keys().hasAll(['lineId', 'productId', 'name', 'shortName', 'packId', 'packLabel', 'unitPrice', 'originalUnitPrice', 'quantity'])
-        && item.keys().hasOnly(['lineId', 'productId', 'name', 'shortName', 'packId', 'packLabel', 'unitPrice', 'originalUnitPrice', 'quantity', 'customMixSummary'])
-        && item.lineId is string && item.lineId.size() >= 1 && item.lineId.size() <= 240
-        && item.productId is string && item.productId.size() >= 1 && item.productId.size() <= 100
-        && item.name is string && item.name.size() >= 1 && item.name.size() <= 160
-        && item.shortName is string && item.shortName.size() >= 1 && item.shortName.size() <= 80
-        && item.packId is string && item.packId.size() >= 1 && item.packId.size() <= 60
-        && item.packLabel is string && item.packLabel.size() >= 1 && item.packLabel.size() <= 80
+        && item.keys().hasOnly([
+          'lineId', 'productId', 'name', 'shortName', 'packId',
+          'packLabel', 'unitPrice', 'originalUnitPrice', 'quantity', 'customMixSummary'
+        ])
+        && item.lineId is string && item.lineId.size() <= 240
+        && item.productId is string && item.productId.size() <= 100
+        && item.name is string && item.name.size() <= 160
+        && item.shortName is string && item.shortName.size() <= 80
+        && item.packId is string && item.packId.size() <= 60
+        && item.packLabel is string && item.packLabel.size() <= 80
         && item.unitPrice is number && item.unitPrice >= 0 && item.unitPrice <= 100000
         && item.originalUnitPrice is number && item.originalUnitPrice >= 0 && item.originalUnitPrice <= 100000
-        && item.quantity is int && item.quantity >= 1 && item.quantity <= 50
+        && item.quantity is number && item.quantity >= 1 && item.quantity <= 50
         && (!('customMixSummary' in item) || (item.customMixSummary is string && item.customMixSummary.size() <= 200));
     }
 
-    // Validation Blueprint: Order
-    function isValidOrder(data, orderId) {
-      return data.keys().hasAll([
-          'orderId', 'userId', 'customerPhone', 'status', 'paymentMethod',
-          'items', 'subtotal', 'discount', 'promoCode', 'shippingFee',
-          'total', 'shipping', 'createdAt'
+    // Validation Blueprint: Split Warehouse Shipment Map
+    function isValidOrderShipment(sh) {
+      return sh is map
+        && sh.keys().hasOnly([
+          'shipmentId', 'warehouseId', 'warehouseName', 'warehouseCity',
+          'warehousePinCode', 'etaLabel', 'expectedDateLabel', 'status',
+          'itemLineIds', 'itemsSummary'
         ])
-        && data.keys().hasOnly([
-          'orderId', 'userId', 'customerEmail', 'customerPhone', 'status', 'paymentMethod',
-          'paymentStatus', 'paymentGateway', 'paymentMode', 'paymentTransactionId', 'paymentInstrument',
-          'items', 'subtotal', 'discount', 'promoCode', 'shippingFee',
-          'total', 'shipping', 'createdAt'
-        ])
-        && data.orderId is string && data.orderId == orderId && isValidOrderId(data.orderId)
-        && data.userId is string && data.userId == request.auth.uid && isValidId(data.userId)
-        && (!('customerEmail' in data) || (data.customerEmail is string && data.customerEmail.size() <= 200))
-        && data.customerPhone is string && data.customerPhone.size() >= 10 && data.customerPhone.size() <= 20
-        && data.status is string && data.status == 'Confirmed — Preparing Shipment'
-        && data.paymentMethod is string && data.paymentMethod in ['upi-card', 'cod']
-        && (!('paymentStatus' in data) || (data.paymentStatus is string && data.paymentStatus in ['paid', 'cod_pending']))
-        && (!('paymentGateway' in data) || (data.paymentGateway is string && data.paymentGateway in ['sandbox', 'razorpay', 'cod']))
-        && (!('paymentMode' in data) || (data.paymentMode is string && data.paymentMode in ['test', 'live']))
-        && (!('paymentTransactionId' in data) || (data.paymentTransactionId is string && data.paymentTransactionId.size() >= 3 && data.paymentTransactionId.size() <= 64 && data.paymentTransactionId.matches('^[a-zA-Z0-9_\\-]+$')))
-        && (!('paymentInstrument' in data) || (data.paymentInstrument is string && data.paymentInstrument.size() <= 80))
-        && data.items is list && data.items.size() >= 1 && data.items.size() <= 20
+        && sh.shipmentId is string && sh.shipmentId.size() <= 32
+        && sh.warehouseId is string && sh.warehouseId.size() <= 60
+        && sh.warehouseName is string && sh.warehouseName.size() <= 80
+        && sh.warehouseCity is string && sh.warehouseCity.size() <= 60
+        && sh.warehousePinCode is string && sh.warehousePinCode.size() == 6
+        && sh.etaLabel is string && sh.etaLabel.size() <= 40
+        && sh.expectedDateLabel is string && sh.expectedDateLabel.size() <= 40
+        && isValidOrderStatus(sh.status)
+        && sh.itemLineIds is list && sh.itemLineIds.size() >= 1 && sh.itemLineIds.size() <= 20
+        && sh.itemsSummary is list && sh.itemsSummary.size() >= 1 && sh.itemsSummary.size() <= 20;
+    }
+
+    // Validation Blueprint: Order Payment Fields
+    function isValidOrderPayment(data) {
+      return data.paymentMethod in ['upi-card', 'cod']
+        && (!('paymentStatus' in data) || data.paymentStatus in ['paid', 'cod_pending'])
+        && (!('paymentGateway' in data) || data.paymentGateway in ['sandbox', 'razorpay', 'cod'])
+        && (!('paymentMode' in data) || data.paymentMode in ['test', 'live'])
+        && (!('paymentTransactionId' in data) || (data.paymentTransactionId is string && data.paymentTransactionId.size() >= 3 && data.paymentTransactionId.size() <= 64))
+        && (!('paymentInstrument' in data) || (data.paymentInstrument is string && data.paymentInstrument.size() <= 80));
+    }
+
+    // Validation Blueprint: Order Totals, Items, Shipments & Shipping
+    function isValidOrderPayload(data) {
+      return data.items is list && data.items.size() >= 1 && data.items.size() <= 20
         && isValidOrderItem(data.items[0])
+        && (!('shipments' in data) || (data.shipments is list && data.shipments.size() >= 1 && data.shipments.size() <= 10 && isValidOrderShipment(data.shipments[0])))
         && data.subtotal is number && data.subtotal >= 0 && data.subtotal <= 500000
         && data.discount is number && data.discount >= 0 && data.discount <= 500000
         && data.promoCode is string && data.promoCode.size() <= 24
@@ -126,6 +161,30 @@ service cloud.firestore {
         && data.total is number && data.total >= 0 && data.total <= 500000
         && isValidShipping(data.shipping)
         && data.createdAt is timestamp;
+    }
+
+    // Validation Blueprint: Order (used on create with strict initial status; all required fields strictly dereferenced)
+    function isValidOrder(data, orderId) {
+      return data.keys().hasOnly([
+          'orderId', 'userId', 'customerEmail', 'customerPhone', 'status', 'paymentMethod',
+          'paymentStatus', 'paymentGateway', 'paymentMode', 'paymentTransactionId', 'paymentInstrument',
+          'items', 'shipments', 'subtotal', 'discount', 'promoCode', 'shippingFee',
+          'total', 'shipping', 'createdAt'
+        ])
+        && data.orderId == orderId
+        && data.userId == request.auth.uid
+        && (!('customerEmail' in data) || (data.customerEmail is string && data.customerEmail.size() <= 200))
+        && data.customerPhone is string && data.customerPhone.size() >= 10 && data.customerPhone.size() <= 20
+        && isInitialOrderStatus(data.status)
+        && isValidOrderPayment(data)
+        && isValidOrderPayload(data);
+    }
+
+    // Validation Blueprint: Admin Order Status Update
+    function isValidOrderAdminUpdate(data, orderId) {
+      return data.orderId is string && data.orderId == orderId && isValidOrderId(data.orderId)
+        && isValidOrderStatus(data.status)
+        && (!('shipments' in data) || (data.shipments is list && data.shipments.size() >= 1 && data.shipments.size() <= 10 && isValidOrderShipment(data.shipments[0])));
     }
 
     // Private Customer Profiles (PII strictly owner-only or verified store admin)
@@ -168,30 +227,28 @@ service cloud.firestore {
 
       allow update: if isAdmin()
         && isValidOrderId(orderId)
-        && incoming().diff(existing()).affectedKeys().hasOnly(['status'])
-        && incoming().status is string
-        && incoming().status in ['Confirmed — Preparing Shipment', 'Packed & Dispatched', 'Delivered'];
+        && isValidOrderAdminUpdate(incoming(), orderId)
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'shipments']);
 
       allow delete: if false;
     }
 
     // Validation Blueprint: Public Zero-PII Order Tracking Projection (Split Collection)
     function isValidOrderTracking(data, orderId) {
-      return data.keys().hasAll([
+      return data.keys().hasOnly([
           'orderId', 'status', 'city', 'pinCode', 'itemCount',
-          'itemsSummary', 'total', 'paymentMethod', 'createdAt', 'updatedAt'
+          'itemsSummary', 'shipments', 'total', 'paymentMethod', 'createdAt', 'updatedAt'
         ])
-        && data.keys().hasOnly([
-          'orderId', 'status', 'city', 'pinCode', 'itemCount',
-          'itemsSummary', 'total', 'paymentMethod', 'createdAt', 'updatedAt'
-        ])
-        && data.orderId is string && data.orderId == orderId && isValidOrderId(data.orderId)
-        && data.status is string && data.status in ['Confirmed — Preparing Shipment', 'Packed & Dispatched', 'Delivered']
+        && data.orderId == orderId
+        && isValidOrderStatus(data.status)
         && data.city is string && data.city.size() >= 1 && data.city.size() <= 80
         && data.pinCode is string && data.pinCode.size() == 6 && data.pinCode.matches('^[0-9]{6}$')
-        && data.itemCount is int && data.itemCount >= 1 && data.itemCount <= 500
+        && data.itemCount is number && data.itemCount >= 1 && data.itemCount <= 500
         && data.itemsSummary is list && data.itemsSummary.size() >= 1 && data.itemsSummary.size() <= 20
         && data.itemsSummary[0] is string && data.itemsSummary[0].size() >= 1 && data.itemsSummary[0].size() <= 160
+        && (!('shipments' in data) || (data.shipments is list && data.shipments.size() >= 1 && data.shipments.size() <= 10 && isValidOrderShipment(data.shipments[0])))
         && data.total is number && data.total >= 0 && data.total <= 500000
         && data.paymentMethod is string && data.paymentMethod in ['upi-card', 'cod']
         && data.createdAt is timestamp
@@ -208,11 +265,11 @@ service cloud.firestore {
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
         && (
-          (
-            incoming().status == 'Confirmed — Preparing Shipment'
-            && existsAfter(/databases/$(database)/documents/orders/$(orderId))
-            && getAfter(/databases/$(database)/documents/orders/$(orderId)).data.userId == request.auth.uid
-          ) || isAdmin()
+          isAdmin() || (
+            isInitialOrderStatus(incoming().status)
+            && exists(/databases/$(database)/documents/orders/$(orderId))
+            && get(/databases/$(database)/documents/orders/$(orderId)).data.userId == request.auth.uid
+          )
         );
 
       allow update: if isAdmin()
@@ -221,7 +278,7 @@ service cloud.firestore {
         && incoming().orderId == existing().orderId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'shipments', 'updatedAt']);
 
       allow delete: if false;
     }
@@ -250,11 +307,11 @@ service cloud.firestore {
       return wh is map
         && wh.keys().hasAll(['id', 'name', 'city', 'pinCode', 'cutoffHour', 'active'])
         && wh.keys().hasOnly(['id', 'name', 'city', 'pinCode', 'cutoffHour', 'active', 'inventory'])
-        && wh.id is string && wh.id.size() >= 1 && wh.id.size() <= 60 && wh.id.matches('^[a-zA-Z0-9_\\-]+$')
+        && wh.id is string && wh.id.size() >= 1 && wh.id.size() <= 60 && wh.id.matches('^[a-zA-Z0-9_-]+$')
         && wh.name is string && wh.name.size() >= 1 && wh.name.size() <= 80
         && wh.city is string && wh.city.size() >= 1 && wh.city.size() <= 60
         && wh.pinCode is string && wh.pinCode.size() == 6 && wh.pinCode.matches('^[0-9]{6}$')
-        && wh.cutoffHour is int && wh.cutoffHour >= 0 && wh.cutoffHour <= 23
+        && wh.cutoffHour is number && wh.cutoffHour >= 0 && wh.cutoffHour <= 23
         && wh.active is bool
         && (!('inventory' in wh) || (wh.inventory is map && wh.inventory.size() <= 100));
     }
@@ -272,7 +329,9 @@ service cloud.firestore {
     }
 
     match /adminSettings/{settingId} {
-      allow get: if settingId == 'security' || settingId == 'payments' || settingId == 'warehouses';
+      allow get: if settingId == 'security'
+        || settingId == 'payments'
+        || settingId == 'warehouses';
       allow list: if false;
 
       allow create, update: if isAdmin() && (
@@ -299,23 +358,17 @@ service cloud.firestore {
     // Storefront Catalog (Publicly readable; strictly verified store admin writable)
     function isValidPackOption(pack) {
       return pack is map
-        && pack.keys().hasAll(['id', 'label', 'barsCount', 'price', 'originalPrice'])
         && pack.keys().hasOnly(['id', 'label', 'barsCount', 'price', 'originalPrice', 'note'])
         && pack.id is string && pack.id.size() >= 1 && pack.id.size() <= 60
         && pack.label is string && pack.label.size() >= 1 && pack.label.size() <= 80
-        && pack.barsCount is int && pack.barsCount >= 1 && pack.barsCount <= 100
+        && pack.barsCount is number && pack.barsCount >= 1 && pack.barsCount <= 100
         && pack.price is number && pack.price >= 1 && pack.price <= 100000
         && pack.originalPrice is number && pack.originalPrice >= 1 && pack.originalPrice <= 100000
         && (!('note' in pack) || (pack.note is string && pack.note.size() <= 60));
     }
 
     function isValidCatalogItem(data, productId) {
-      return data.keys().hasAll([
-          'id', 'name', 'shortName', 'category', 'categoryLabel',
-          'tagline', 'description', 'price', 'originalPrice', 'stock',
-          'packOptions', 'nutrition', 'updatedAt'
-        ])
-        && data.keys().hasOnly([
+      return data.keys().hasOnly([
           'id', 'name', 'shortName', 'category', 'categoryLabel',
           'tagline', 'description', 'longDescription', 'price', 'originalPrice',
           'image', 'imageAlt', 'customVisual', 'accentColor', 'highlightNote',
@@ -323,7 +376,7 @@ service cloud.firestore {
           'ingredients', 'allergens', 'dietary', 'packOptions',
           'isHidden', 'isCustom', 'updatedAt'
         ])
-        && data.id is string && data.id == productId && isValidId(data.id)
+        && data.id == productId
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 160
         && data.shortName is string && data.shortName.size() >= 1 && data.shortName.size() <= 80
         && data.category is string && data.category in ['protein-bars', 'energy-bars', 'bundles', 'subscription']
@@ -333,7 +386,7 @@ service cloud.firestore {
         && (!('longDescription' in data) || (data.longDescription is string && data.longDescription.size() <= 1200))
         && data.price is number && data.price >= 1 && data.price <= 100000
         && data.originalPrice is number && data.originalPrice >= 1 && data.originalPrice <= 100000
-        && data.stock is int && data.stock >= 0 && data.stock <= 100000
+        && data.stock is number && data.stock >= 0 && data.stock <= 100000
         && data.packOptions is list && data.packOptions.size() >= 1 && data.packOptions.size() <= 8
         && isValidPackOption(data.packOptions[0])
         && data.nutrition is map

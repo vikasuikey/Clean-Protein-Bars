@@ -30,10 +30,11 @@ import {
   hashAdminPin,
   isAdminUser,
   saveAdminSecurityPinHash,
+  updateOrderShipmentStatusAdmin,
   updateOrderStatusAdmin,
   type CustomerProfile,
 } from '../lib/firebase';
-import type { OrderRecord, OrderStatus, PaymentGatewayConfig } from '../types/cart';
+import type { OrderRecord, OrderShipment, OrderStatus, PaymentGatewayConfig } from '../types/cart';
 import { AdminItemsTab, AdminPromosTab } from './AdminCatalogAndPromoTabs';
 import { AdminPaymentsTab } from './AdminPaymentsTab';
 import { AdminWarehousesTab } from './AdminWarehousesTab';
@@ -54,7 +55,11 @@ interface AdminPortalModalProps {
   onSaveWarehouseSettings: (settings: WarehouseSettingsConfig) => Promise<void>;
   onClose: () => void;
   onOpenInvoice: (order: OrderRecord) => void;
-  onOrderStatusChanged?: (orderId: string, status: OrderStatus) => void;
+  onOrderStatusChanged?: (
+    orderId: string,
+    status: OrderStatus,
+    shipments?: OrderShipment[]
+  ) => void;
 }
 
 const ADMIN_UNLOCKED_STORAGE_KEY = 'snackergy_admin_pin_unlocked';
@@ -369,20 +374,61 @@ export function AdminPortalModal({
     }
   };
 
-  const handleStatusUpdate = async (orderId: string, nextStatus: OrderStatus) => {
+  const handleStatusUpdate = async (
+    orderId: string,
+    nextStatus: OrderStatus,
+    existingShipments?: OrderShipment[]
+  ) => {
     if (!isVerifiedAdmin) {
       setCloudAuthError(`Connect store owner Gmail (${ADMIN_EMAIL}) above to update order statuses.`);
       return;
     }
     setUpdatingOrderId(orderId);
     try {
-      await updateOrderStatusAdmin(orderId, nextStatus);
+      const syncedShipments = await updateOrderStatusAdmin(orderId, nextStatus, existingShipments);
       setOrders((prev) =>
-        prev.map((o) => (o.orderId === orderId ? { ...o, status: nextStatus } : o))
+        prev.map((o) =>
+          o.orderId === orderId
+            ? { ...o, status: nextStatus, shipments: syncedShipments ?? o.shipments }
+            : o
+        )
       );
-      onOrderStatusChanged?.(orderId, nextStatus);
+      onOrderStatusChanged?.(orderId, nextStatus, syncedShipments);
     } catch {
       setDataError(`Failed to update status for order #${orderId}.`);
+    } finally {
+      setUpdatingOrderId(null);
+    }
+  };
+
+  const handleShipmentStatusUpdate = async (
+    orderId: string,
+    shipmentId: string,
+    nextShipmentStatus: OrderStatus,
+    existingShipments: OrderShipment[]
+  ) => {
+    if (!isVerifiedAdmin) {
+      setCloudAuthError(
+        `Connect store owner Gmail (${ADMIN_EMAIL}) above to update shipment statuses.`
+      );
+      return;
+    }
+    setUpdatingOrderId(shipmentId);
+    try {
+      const res = await updateOrderShipmentStatusAdmin(
+        orderId,
+        shipmentId,
+        nextShipmentStatus,
+        existingShipments
+      );
+      setOrders((prev) =>
+        prev.map((o) =>
+          o.orderId === orderId ? { ...o, status: res.status, shipments: res.shipments } : o
+        )
+      );
+      onOrderStatusChanged?.(orderId, res.status, res.shipments);
+    } catch {
+      setDataError(`Failed to update shipment #${shipmentId}.`);
     } finally {
       setUpdatingOrderId(null);
     }
@@ -871,6 +917,11 @@ export function AdminPortalModal({
                                   TEST
                                 </span>
                               )}
+                              {order.shipments && order.shipments.length > 1 && (
+                                <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-[#007A6E]/12 text-[#00635A]">
+                                  {order.shipments.length} Split Shipments
+                                </span>
+                              )}
                             </div>
                             <p className="mt-1 text-xs text-[#4A504D]">
                               <strong className="text-[#171918]">{order.shipping.fullName}</strong> ·{' '}
@@ -891,7 +942,11 @@ export function AdminPortalModal({
                               value={order.status}
                               disabled={updatingOrderId === order.orderId}
                               onChange={(e) => {
-                                void handleStatusUpdate(order.orderId, e.target.value as OrderStatus);
+                                void handleStatusUpdate(
+                                  order.orderId,
+                                  e.target.value as OrderStatus,
+                                  order.shipments
+                                );
                               }}
                               aria-label={`Order status for ${order.orderId}`}
                               className="px-2.5 py-1.5 text-xs font-medium bg-[#FAF9F6] border border-[#171918]/15 rounded-lg text-[#171918] focus:outline-none focus:border-[#007A6E] cursor-pointer disabled:opacity-50"
@@ -917,6 +972,66 @@ export function AdminPortalModal({
                             </span>
                           </div>
                         </div>
+
+                        {/* Split Warehouse Shipments Controls */}
+                        {order.shipments && order.shipments.length > 0 && (
+                          <div className="space-y-1.5">
+                            <p className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[#007A6E]">
+                              {order.shipments.length > 1
+                                ? `Warehouse Split Shipments (${order.shipments.length})`
+                                : 'Warehouse Dispatch'}
+                            </p>
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                              {order.shipments.map((sh, idx) => (
+                                <div
+                                  key={sh.shipmentId}
+                                  className="p-3 rounded-lg bg-[#007A6E]/[0.05] border border-[#007A6E]/20 space-y-2 text-xs"
+                                >
+                                  <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <div>
+                                      <p className="font-semibold text-[#171918]">
+                                        Shipment {idx + 1} ·{' '}
+                                        <span className="font-mono text-[#007A6E]">
+                                          #{sh.shipmentId}
+                                        </span>
+                                      </p>
+                                      <p className="text-[11px] text-[#5C6360]">
+                                        {sh.warehouseCity} WH{' '}
+                                        <span className="font-mono font-semibold text-[#171918]">
+                                          {sh.warehousePinCode}
+                                        </span>{' '}
+                                        · ETA {sh.etaLabel} ({sh.expectedDateLabel})
+                                      </p>
+                                    </div>
+                                    <select
+                                      value={sh.status}
+                                      disabled={updatingOrderId === sh.shipmentId}
+                                      onChange={(e) => {
+                                        void handleShipmentStatusUpdate(
+                                          order.orderId,
+                                          sh.shipmentId,
+                                          e.target.value as OrderStatus,
+                                          order.shipments!
+                                        );
+                                      }}
+                                      aria-label={`Status for shipment ${sh.shipmentId}`}
+                                      className="px-2 py-1 text-[11px] font-medium bg-white border border-[#171918]/15 rounded-md text-[#171918] focus:outline-none focus:border-[#007A6E] cursor-pointer disabled:opacity-50"
+                                    >
+                                      {ORDER_STATUS_OPTIONS.map((status) => (
+                                        <option key={status} value={status}>
+                                          {status}
+                                        </option>
+                                      ))}
+                                    </select>
+                                  </div>
+                                  <p className="text-[11px] text-[#4A504D]">
+                                    {sh.itemsSummary.join(', ')}
+                                  </p>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        )}
 
                         {/* Ordered Items Table */}
                         <div className="space-y-1.5">

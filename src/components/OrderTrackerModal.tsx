@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import type { User } from 'firebase/auth';
-import { Check, Loader2, LogIn, Package, Printer, X } from 'lucide-react';
+import { Check, Loader2, LogIn, Package, Printer, Truck, X } from 'lucide-react';
 import { formatINR } from '../data/products';
 import {
   lookupOrderForTracking,
   normalizeOrderIdInput,
   type PublicOrderTracking,
 } from '../lib/firebase';
-import type { OrderRecord, OrderStatus } from '../types/cart';
+import type { OrderRecord, OrderShipment, OrderStatus } from '../types/cart';
 
 interface OrderTrackerModalProps {
   isOpen: boolean;
@@ -71,8 +71,12 @@ export function OrderTrackerModal({
 
         if (result.kind === 'tracking') {
           if (exactLocal) {
-            // Merge latest live status onto the local order so Print Invoice stays available
-            const updatedLocal: OrderRecord = { ...exactLocal, status: result.tracking.status };
+            // Merge latest live status & shipments onto the local order so Print Invoice stays available
+            const updatedLocal: OrderRecord = {
+              ...exactLocal,
+              status: result.tracking.status,
+              shipments: result.tracking.shipments ?? exactLocal.shipments,
+            };
             setSelectedOrder(updatedLocal);
             setPublicTracking(null);
             onOrderSynced(updatedLocal);
@@ -132,11 +136,15 @@ export function OrderTrackerModal({
     wasOpenRef.current = isOpen;
   }, [isOpen, orders]);
 
-  // Keep currently displayed order in sync if its status changes in parent state
+  // Keep currently displayed order in sync if its status or shipments change in parent state
   useEffect(() => {
     if (!isOpen || !selectedOrder) return;
     const fresher = orders.find((o) => o.orderId === selectedOrder.orderId);
-    if (fresher && fresher.status !== selectedOrder.status) {
+    if (
+      fresher &&
+      (fresher.status !== selectedOrder.status ||
+        JSON.stringify(fresher.shipments) !== JSON.stringify(selectedOrder.shipments))
+    ) {
       setSelectedOrder(fresher);
     }
   }, [isOpen, orders, selectedOrder]);
@@ -182,6 +190,8 @@ export function OrderTrackerModal({
   const activeTotal = selectedOrder?.total ?? publicTracking?.total ?? 0;
   const activeCity = selectedOrder?.shipping.city ?? publicTracking?.city ?? '';
   const activePin = selectedOrder?.shipping.pinCode ?? publicTracking?.pinCode ?? '';
+  const activeShipments: OrderShipment[] =
+    selectedOrder?.shipments ?? publicTracking?.shipments ?? [];
 
   return (
     <div
@@ -305,39 +315,122 @@ export function OrderTrackerModal({
                 </span>
               </div>
 
-              {/* Clean Shipment Progress */}
-              <ol className="space-y-2.5 pt-2 border-t border-[#171918]/8 text-xs">
-                {[
-                  { label: 'Order Confirmed', done: true },
-                  { label: 'Freshly Packed in Bengaluru Kitchen', done: true },
-                  {
-                    label: 'Courier Pickup & Pan-India Transit',
-                    done:
-                      activeStatus === 'Packed & Dispatched' || activeStatus === 'Delivered',
-                  },
-                  {
-                    label: activePin
-                      ? `Delivered to ${activeCity} (${activePin})`
-                      : `Delivered to ${activeCity || 'Customer Address'}`,
-                    done: activeStatus === 'Delivered',
-                  },
-                ].map((stage) => (
-                  <li key={stage.label} className="flex items-center gap-2.5">
-                    <span
-                      className={`w-5 h-5 rounded-full flex items-center justify-center shrink-0 ${
-                        stage.done
-                          ? 'bg-[#007A6E] text-white'
-                          : 'border border-[#171918]/20 text-transparent'
-                      }`}
+              {/* Split Shipments OR Single Shipment Progress (WH location kept internal) */}
+              {activeShipments.length > 1 ? (
+                <div className="pt-2 border-t border-[#171918]/8 space-y-3">
+                  <p className="text-xs font-semibold text-[#007A6E] flex items-center gap-1.5">
+                    <Truck className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <span>
+                      Split into {activeShipments.length} Shipments for Fastest Delivery
+                    </span>
+                  </p>
+                  {activeShipments.map((sh, idx) => (
+                    <div
+                      key={sh.shipmentId}
+                      className="p-3.5 rounded-xl bg-[#FAF9F6] border border-[#171918]/10 space-y-2.5 text-xs"
                     >
-                      <Check className="w-3 h-3" aria-hidden="true" />
-                    </span>
-                    <span className={stage.done ? 'text-[#171918] font-medium' : 'text-[#787F7C]'}>
-                      {stage.label}
-                    </span>
-                  </li>
-                ))}
-              </ol>
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <p className="font-semibold text-[#171918]">
+                            Shipment {idx + 1} of {activeShipments.length} ·{' '}
+                            <span className="font-mono text-[#007A6E]">#{sh.shipmentId}</span>
+                          </p>
+                          <p className="text-[11px] text-[#5C6360] mt-0.5">
+                            Delivery in <strong className="text-[#007A6E]">{sh.etaLabel}</strong> (
+                            {sh.expectedDateLabel})
+                          </p>
+                        </div>
+                        <span className="px-2 py-0.5 rounded bg-white border border-[#171918]/10 text-[10px] font-semibold text-[#171918] shrink-0">
+                          {sh.status === 'Delivered'
+                            ? 'Delivered'
+                            : sh.status === 'Packed & Dispatched'
+                              ? 'In Transit'
+                              : 'Preparing'}
+                        </span>
+                      </div>
+
+                      <ol className="space-y-1.5 pt-2 border-t border-[#171918]/8 text-[11px]">
+                        {[
+                          { label: 'Freshly Packed & Preparing Dispatch', done: true },
+                          {
+                            label: 'Dispatched & In Transit',
+                            done:
+                              sh.status === 'Packed & Dispatched' || sh.status === 'Delivered',
+                          },
+                          {
+                            label: activePin
+                              ? `Delivered to ${activeCity} (${activePin})`
+                              : `Delivered to ${activeCity || 'Customer Address'}`,
+                            done: sh.status === 'Delivered',
+                          },
+                        ].map((stage) => (
+                          <li key={stage.label} className="flex items-center gap-2">
+                            <span
+                              className={`w-4 h-4 rounded-full flex items-center justify-center shrink-0 ${
+                                stage.done
+                                  ? 'bg-[#007A6E] text-white'
+                                  : 'border border-[#171918]/20 text-transparent'
+                              }`}
+                            >
+                              <Check className="w-2.5 h-2.5" aria-hidden="true" />
+                            </span>
+                            <span
+                              className={
+                                stage.done ? 'text-[#171918] font-medium' : 'text-[#787F7C]'
+                              }
+                            >
+                              {stage.label}
+                            </span>
+                          </li>
+                        ))}
+                      </ol>
+
+                      <p className="text-[11px] text-[#5C6360] pt-1.5 border-t border-[#171918]/8">
+                        {sh.itemsSummary.join(', ')}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <ol className="space-y-2.5 pt-2 border-t border-[#171918]/8 text-xs">
+                  {[
+                    { label: 'Order Confirmed', done: true },
+                    {
+                      label:
+                        activeShipments.length === 1
+                          ? `Freshly Packed · Est. delivery in ${activeShipments[0].etaLabel} (${activeShipments[0].expectedDateLabel})`
+                          : 'Freshly Packed & Preparing Dispatch',
+                      done: true,
+                    },
+                    {
+                      label: 'Courier Pickup & Pan-India Transit',
+                      done:
+                        activeStatus === 'Packed & Dispatched' || activeStatus === 'Delivered',
+                    },
+                    {
+                      label: activePin
+                        ? `Delivered to ${activeCity} (${activePin})`
+                        : `Delivered to ${activeCity || 'Customer Address'}`,
+                      done: activeStatus === 'Delivered',
+                    },
+                  ].map((stage) => (
+                    <li key={stage.label} className="flex items-center gap-2.5">
+                      <span
+                        className={`w-5 h-5 rounded-full flex items-center justify-center shrink-0 ${
+                          stage.done
+                            ? 'bg-[#007A6E] text-white'
+                            : 'border border-[#171918]/20 text-transparent'
+                        }`}
+                      >
+                        <Check className="w-3 h-3" aria-hidden="true" />
+                      </span>
+                      <span className={stage.done ? 'text-[#171918] font-medium' : 'text-[#787F7C]'}>
+                        {stage.label}
+                      </span>
+                    </li>
+                  ))}
+                </ol>
+              )}
 
               <div className="pt-3 border-t border-[#171918]/8 text-xs text-[#5C6360] space-y-1">
                 {selectedOrder ? (

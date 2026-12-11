@@ -82,7 +82,7 @@
         },
         "status": {
           "type": "string",
-          "enum": ["Confirmed — Preparing Shipment", "Packed & Dispatched", "Delivered"],
+          "enum": ["Confirmed - Preparing Shipment", "Confirmed — Preparing Shipment", "Packed & Dispatched", "Delivered"],
           "description": "Order fulfillment lifecycle status."
         },
         "paymentMethod": {
@@ -119,6 +119,10 @@
         "items": {
           "type": "array",
           "description": "Bounded list of purchased bar line items (1 to 20 items)."
+        },
+        "shipments": {
+          "type": "array",
+          "description": "Optional per-warehouse split shipments (1 to 10) with shipmentId, warehouse PIN/city, ETA, status, and item summaries."
         },
         "subtotal": {
           "type": "number",
@@ -181,7 +185,7 @@
         },
         "status": {
           "type": "string",
-          "enum": ["Confirmed — Preparing Shipment", "Packed & Dispatched", "Delivered"],
+          "enum": ["Confirmed - Preparing Shipment", "Confirmed — Preparing Shipment", "Packed & Dispatched", "Delivered"],
           "description": "Current shipment lifecycle stage."
         },
         "city": {
@@ -204,6 +208,10 @@
         "itemsSummary": {
           "type": "array",
           "description": "Bounded summary list of item names and quantities (1 to 20 strings)."
+        },
+        "shipments": {
+          "type": "array",
+          "description": "Optional per-warehouse split shipments (zero-PII) for live shipment-by-shipment tracking."
         },
         "total": {
           "type": "number",

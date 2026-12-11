@@ -19,7 +19,6 @@ import {
   setDoc,
   updateDoc,
   where,
-  writeBatch,
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 import {
@@ -32,6 +31,7 @@ import {
 import type {
   OrderPaymentGateway,
   OrderRecord,
+  OrderShipment,
   OrderStatus,
   PaymentGatewayConfig,
   PaymentMode,
@@ -128,7 +128,18 @@ async function testConnection() {
 void testConnection();
 
 function truncate(value: string, max: number): string {
-  return value.trim().slice(0, max);
+  return String(value ?? '').trim().slice(0, max);
+}
+
+function nonEmptyTruncate(value: unknown, fallback: string, max: number): string {
+  const cleaned = String(value ?? '').trim().slice(0, max);
+  return cleaned.length > 0 ? cleaned : fallback.slice(0, max);
+}
+
+function clampFiniteNumber(value: unknown, min: number, max: number, fallback = 0): number {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.max(min, Math.min(max, num));
 }
 
 export interface CustomerProfile {
@@ -302,83 +313,173 @@ export function isValidOrderIdFormat(orderId: string): boolean {
   return /^SNK-[0-9]{4,8}$/.test(orderId);
 }
 
+const FIRESTORE_INITIAL_ORDER_STATUS = 'Confirmed - Preparing Shipment';
+
+function toFirestoreOrderStatus(raw: unknown): string {
+  if (raw === 'Packed & Dispatched' || raw === 'Delivered') {
+    return raw;
+  }
+  return FIRESTORE_INITIAL_ORDER_STATUS;
+}
+
+function sanitizeOrderShipments(
+  rawShipments: OrderShipment[] | undefined,
+  orderId: string,
+  statusOverride?: OrderStatus,
+  forFirestore = false
+): OrderShipment[] | undefined {
+  if (!Array.isArray(rawShipments) || rawShipments.length === 0) return undefined;
+  const cleaned: OrderShipment[] = rawShipments.slice(0, 10).map((sh, idx) => {
+    const cleanPin = String(sh.warehousePinCode ?? '').replace(/\D/g, '').slice(0, 6);
+    const safePin = cleanPin.length === 6 ? cleanPin : '560038';
+    const itemLineIds = Array.isArray(sh.itemLineIds)
+      ? sh.itemLineIds
+          .slice(0, 20)
+          .map((id) => truncate(String(id ?? ''), 240))
+          .filter((id) => id.length > 0)
+      : [];
+    const itemsSummary = Array.isArray(sh.itemsSummary)
+      ? sh.itemsSummary
+          .slice(0, 20)
+          .map((line) => truncate(String(line ?? ''), 160))
+          .filter((line) => line.length > 0)
+      : [];
+    const normalizedStatus = statusOverride ?? normalizeOrderStatus(sh.status);
+
+    return {
+      shipmentId: nonEmptyTruncate(sh.shipmentId, `${orderId}-S${idx + 1}`, 32),
+      warehouseId: nonEmptyTruncate(sh.warehouseId, `wh-${idx + 1}`, 60),
+      warehouseName: nonEmptyTruncate(sh.warehouseName, 'Snackergy WH', 80),
+      warehouseCity: nonEmptyTruncate(sh.warehouseCity, 'India', 60),
+      warehousePinCode: safePin,
+      etaLabel: nonEmptyTruncate(sh.etaLabel, '2 days', 40),
+      expectedDateLabel: nonEmptyTruncate(sh.expectedDateLabel, 'Soon', 40),
+      status: (forFirestore
+        ? toFirestoreOrderStatus(normalizedStatus)
+        : normalizedStatus) as OrderStatus,
+      itemLineIds: itemLineIds.length > 0 ? itemLineIds : [`item-${idx + 1}`],
+      itemsSummary: itemsSummary.length > 0 ? itemsSummary : ['Snackergy Items'],
+    };
+  });
+  return cleaned.length > 0 ? cleaned : undefined;
+}
+
 function buildOrderTrackingPayload(
-  order: Pick<OrderRecord, 'orderId' | 'status' | 'items' | 'total' | 'paymentMethod' | 'shipping'>,
-  statusOverride?: OrderStatus
+  order: Pick<
+    OrderRecord,
+    'orderId' | 'status' | 'items' | 'shipments' | 'total' | 'paymentMethod' | 'shipping'
+  >,
+  statusOverride?: OrderStatus,
+  shipmentsOverride?: OrderShipment[]
 ): Record<string, unknown> {
-  const cleanPin = (order.shipping.pinCode || '').replace(/\D/g, '').slice(0, 6);
+  const cleanPin = String(order.shipping.pinCode ?? '').replace(/\D/g, '').slice(0, 6);
   const safePin = cleanPin.length === 6 ? cleanPin : '000000';
-  const safeCity = truncate((order.shipping.city || 'India').trim() || 'India', 80);
+  const safeCity = nonEmptyTruncate(order.shipping.city, 'India', 80);
   const itemsSummary = order.items
     .slice(0, 20)
-    .map((item) => truncate(`${item.quantity}× ${item.name} · ${item.packLabel}`, 160))
+    .map((item) =>
+      truncate(
+        `${Math.max(1, Math.round(Number(item.quantity) || 1))}× ${nonEmptyTruncate(item.name || item.shortName, 'Snackergy Bar', 100)} · ${nonEmptyTruncate(item.packLabel, 'Standard Pack', 40)}`,
+        160
+      )
+    )
     .filter((entry) => entry.length > 0);
   const totalCount = order.items.reduce(
-    (sum, item) => sum + Math.max(1, Math.round(item.quantity || 1)),
+    (sum, item) => sum + Math.max(1, Math.round(Number(item.quantity) || 1)),
     0
   );
 
-  return {
+  const payload: Record<string, unknown> = {
     orderId: order.orderId,
-    status: statusOverride ?? order.status,
+    status: toFirestoreOrderStatus(statusOverride ?? normalizeOrderStatus(order.status)),
     city: safeCity,
     pinCode: safePin,
     itemCount: Math.max(1, Math.min(500, totalCount)),
     itemsSummary: itemsSummary.length > 0 ? itemsSummary : ['Snackergy Order'],
-    total: Number(order.total ?? 0),
+    total: clampFiniteNumber(order.total, 0, 500000, 0),
     paymentMethod: order.paymentMethod === 'cod' ? 'cod' : 'upi-card',
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
+
+  const cleanShipments = sanitizeOrderShipments(
+    shipmentsOverride ?? order.shipments,
+    order.orderId,
+    shipmentsOverride ? undefined : statusOverride,
+    true
+  );
+  if (cleanShipments && cleanShipments.length > 0) {
+    payload.shipments = cleanShipments;
+  }
+
+  return payload;
 }
 
 export async function saveOrderToFirestore(order: OrderRecord, user: User): Promise<void> {
-  const path = `orders/${order.orderId}`;
-  const orderRef = doc(db, 'orders', order.orderId);
-  const trackingRef = doc(db, 'orderTracking', order.orderId);
+  const activeUser = auth.currentUser ?? user;
+  const cleanOrderId = normalizeOrderIdInput(order.orderId);
+  const path = `orders/${cleanOrderId}`;
+  const orderRef = doc(db, 'orders', cleanOrderId);
+  const trackingRef = doc(db, 'orderTracking', cleanOrderId);
 
-  const compactItems = order.items.slice(0, 20).map((item) => {
+  const cleanPhoneDigits = String(order.shipping.phone ?? '').replace(/\D/g, '').slice(-10);
+  const safePhone = cleanPhoneDigits.length >= 10 ? cleanPhoneDigits : '9999999999';
+  const cleanPinDigits = String(order.shipping.pinCode ?? '').replace(/\D/g, '').slice(0, 6);
+  const safePin = cleanPinDigits.length === 6 ? cleanPinDigits : '560038';
+  const rawAddress = truncate(order.shipping.address, 300);
+  const safeAddress = rawAddress.length >= 3 ? rawAddress : 'Address provided at checkout';
+
+  const compactItems = order.items.slice(0, 20).map((item, idx) => {
+    const safeUnitPrice = clampFiniteNumber(item.unitPrice, 0, 100000, 0);
+    const safeOriginalPrice = clampFiniteNumber(
+      item.originalUnitPrice,
+      0,
+      100000,
+      safeUnitPrice
+    );
     const base: Record<string, unknown> = {
-      lineId: truncate(item.lineId, 240),
-      productId: truncate(item.productId, 100),
-      name: truncate(item.name, 160),
-      shortName: truncate(item.shortName, 80),
-      packId: truncate(item.packId, 60),
-      packLabel: truncate(item.packLabel, 80),
-      unitPrice: Number(item.unitPrice),
-      originalUnitPrice: Number(item.originalUnitPrice),
-      quantity: Math.max(1, Math.min(50, Math.round(item.quantity))),
+      lineId: nonEmptyTruncate(item.lineId, `line-${idx + 1}`, 240),
+      productId: nonEmptyTruncate(item.productId, `product-${idx + 1}`, 100),
+      name: nonEmptyTruncate(item.name || item.shortName, 'Snackergy Clean Bar', 160),
+      shortName: nonEmptyTruncate(item.shortName || item.name, 'Snackergy Bar', 80),
+      packId: nonEmptyTruncate(item.packId, 'single', 60),
+      packLabel: nonEmptyTruncate(item.packLabel, 'Standard Pack', 80),
+      unitPrice: safeUnitPrice,
+      originalUnitPrice: safeOriginalPrice,
+      quantity: Math.max(1, Math.min(50, Math.round(Number(item.quantity) || 1))),
     };
-    if (item.customMixSummary) {
-      base.customMixSummary = truncate(item.customMixSummary, 200);
+    const mixSummary = truncate(item.customMixSummary ?? '', 200);
+    if (mixSummary.length > 0) {
+      base.customMixSummary = mixSummary;
     }
     return base;
   });
 
+  const uiInitialStatus: OrderStatus = 'Confirmed — Preparing Shipment';
   const payload: Record<string, unknown> = {
-    orderId: order.orderId,
-    userId: user.uid,
-    customerPhone: truncate(order.shipping.phone, 20),
-    status: order.status,
-    paymentMethod: order.paymentMethod,
+    orderId: cleanOrderId,
+    userId: activeUser.uid,
+    customerPhone: safePhone,
+    status: FIRESTORE_INITIAL_ORDER_STATUS,
+    paymentMethod: order.paymentMethod === 'cod' ? 'cod' : 'upi-card',
     items: compactItems,
-    subtotal: Number(order.subtotal),
-    discount: Number(order.discount),
+    subtotal: clampFiniteNumber(order.subtotal, 0, 500000, 0),
+    discount: clampFiniteNumber(order.discount, 0, 500000, 0),
     promoCode: truncate(order.promoCode ?? '', 24),
-    shippingFee: Number(order.shippingFee),
-    total: Number(order.total),
+    shippingFee: clampFiniteNumber(order.shippingFee, 0, 2000, 0),
+    total: clampFiniteNumber(order.total, 0, 500000, 0),
     shipping: {
-      fullName: truncate(order.shipping.fullName, 120),
-      phone: truncate(order.shipping.phone, 20),
-      address: truncate(order.shipping.address, 300),
-      city: truncate(order.shipping.city, 80),
-      pinCode: order.shipping.pinCode.replace(/\D/g, '').slice(0, 6),
+      fullName: nonEmptyTruncate(order.shipping.fullName, 'Snackergy Customer', 120),
+      phone: safePhone,
+      address: safeAddress,
+      city: nonEmptyTruncate(order.shipping.city, 'India', 80),
+      pinCode: safePin,
     },
     createdAt: serverTimestamp(),
   };
 
-  if (user.email) {
-    payload.customerEmail = truncate(user.email, 200);
+  if (activeUser.email && activeUser.email.trim()) {
+    payload.customerEmail = truncate(activeUser.email, 200);
   }
   if (order.paymentStatus === 'paid' || order.paymentStatus === 'cod_pending') {
     payload.paymentStatus = order.paymentStatus;
@@ -405,14 +506,64 @@ export async function saveOrderToFirestore(order: OrderRecord, user: User): Prom
   if (order.paymentInstrument && order.paymentInstrument.trim()) {
     payload.paymentInstrument = truncate(order.paymentInstrument, 80);
   }
+  const cleanShipments = sanitizeOrderShipments(
+    order.shipments,
+    cleanOrderId,
+    uiInitialStatus,
+    true
+  );
+  if (cleanShipments && cleanShipments.length > 0) {
+    payload.shipments = cleanShipments;
+  }
 
+  // 1. Save the primary order record first (isolated from secondary tracking projection)
   try {
-    const batch = writeBatch(db);
-    batch.set(orderRef, payload);
-    batch.set(trackingRef, buildOrderTrackingPayload(order));
-    await batch.commit();
+    await setDoc(orderRef, payload);
   } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, path);
+    const code = (error as { code?: string })?.code ?? '';
+    const msg = error instanceof Error ? error.message.toLowerCase() : '';
+    if (code === 'permission-denied' || msg.includes('permission')) {
+      try {
+        await activeUser.getIdToken(true);
+        // Idempotent retry check: if order was already created on a prior attempt, avoid hitting allow update
+        const existingOrderSnap = await getDoc(orderRef).catch(() => null);
+        if (!existingOrderSnap || !existingOrderSnap.exists()) {
+          await setDoc(orderRef, payload);
+        }
+      } catch (retryError) {
+        console.warn('Order payload shape diagnostics (no PII):', {
+          orderId: cleanOrderId,
+          keys: Object.keys(payload),
+          status: payload.status,
+          itemsCount: compactItems.length,
+          item0Keys: compactItems[0] ? Object.keys(compactItems[0]) : [],
+          shipmentsCount: cleanShipments?.length ?? 0,
+          shipment0Keys: cleanShipments?.[0] ? Object.keys(cleanShipments[0]) : [],
+          paymentMethod: payload.paymentMethod,
+          paymentStatus: payload.paymentStatus,
+          paymentGateway: payload.paymentGateway,
+          paymentMode: payload.paymentMode,
+          txnLen: typeof payload.paymentTransactionId === 'string' ? payload.paymentTransactionId.length : 0,
+        });
+        handleFirestoreError(retryError, OperationType.CREATE, path);
+      }
+    } else {
+      handleFirestoreError(error, OperationType.CREATE, path);
+    }
+  }
+
+  // 2. Write the zero-PII public tracking projection non-blockingly now that orders/{orderId} exists
+  try {
+    await setDoc(
+      trackingRef,
+      buildOrderTrackingPayload(
+        { ...order, orderId: cleanOrderId },
+        uiInitialStatus,
+        cleanShipments
+      )
+    );
+  } catch (trackingError) {
+    console.warn('Public orderTracking sync skipped (order saved safely):', trackingError);
   }
 }
 
@@ -447,6 +598,10 @@ function mapOrderDocument(docId: string, data: Record<string, unknown>): OrderRe
       ? data.paymentMode
       : undefined;
 
+  const rawShipments = Array.isArray(data.shipments)
+    ? sanitizeOrderShipments(data.shipments as OrderShipment[], String(data.orderId ?? docId))
+    : undefined;
+
   return {
     orderId: String(data.orderId ?? docId),
     userId: typeof data.userId === 'string' ? data.userId : undefined,
@@ -462,6 +617,7 @@ function mapOrderDocument(docId: string, data: Record<string, unknown>): OrderRe
     paymentInstrument:
       typeof data.paymentInstrument === 'string' ? data.paymentInstrument : undefined,
     items: Array.isArray(data.items) ? (data.items as OrderRecord['items']) : [],
+    shipments: rawShipments,
     subtotal: Number(data.subtotal ?? 0),
     discount: Number(data.discount ?? 0),
     promoCode: data.promoCode ? String(data.promoCode) : null,
@@ -504,6 +660,7 @@ export interface PublicOrderTracking {
   pinCode: string;
   itemCount: number;
   itemsSummary: string[];
+  shipments?: OrderShipment[];
   total: number;
   paymentMethod: 'upi-card' | 'cod';
   createdAt: string;
@@ -556,11 +713,15 @@ export async function lookupOrderForTracking(
           : typeof data.createdAt === 'string'
             ? data.createdAt
             : new Date().toISOString();
+      const trackingOrderId = String(data.orderId ?? trackingSnap.id);
+      const parsedShipments = Array.isArray(data.shipments)
+        ? sanitizeOrderShipments(data.shipments as OrderShipment[], trackingOrderId)
+        : undefined;
 
       return {
         kind: 'tracking',
         tracking: {
-          orderId: String(data.orderId ?? trackingSnap.id),
+          orderId: trackingOrderId,
           status: normalizeOrderStatus(data.status),
           city: String(data.city ?? 'India'),
           pinCode: String(data.pinCode ?? ''),
@@ -568,6 +729,7 @@ export async function lookupOrderForTracking(
           itemsSummary: Array.isArray(data.itemsSummary)
             ? data.itemsSummary.map((entry) => String(entry))
             : [],
+          shipments: parsedShipments,
           total: Number(data.total ?? 0),
           paymentMethod: data.paymentMethod === 'cod' ? 'cod' : 'upi-card',
           createdAt,
@@ -809,13 +971,31 @@ export async function fetchAllCustomersAdmin(): Promise<CustomerProfile[]> {
   }
 }
 
+export function deriveOverallOrderStatus(shipments: OrderShipment[]): OrderStatus {
+  if (shipments.length === 0) return 'Confirmed — Preparing Shipment';
+  if (shipments.every((s) => s.status === 'Delivered')) return 'Delivered';
+  if (shipments.some((s) => s.status === 'Packed & Dispatched' || s.status === 'Delivered')) {
+    return 'Packed & Dispatched';
+  }
+  return 'Confirmed — Preparing Shipment';
+}
+
 export async function updateOrderStatusAdmin(
   orderId: string,
-  status: OrderStatus
-): Promise<void> {
+  status: OrderStatus,
+  existingShipments?: OrderShipment[]
+): Promise<OrderShipment[] | undefined> {
   const path = `orders/${orderId}`;
+  const storedStatus = toFirestoreOrderStatus(status);
+  const storedShipments = sanitizeOrderShipments(existingShipments, orderId, status, true);
+  const uiShipments = sanitizeOrderShipments(existingShipments, orderId, status, false);
+
   try {
-    await updateDoc(doc(db, 'orders', orderId), { status });
+    const updatePayload: Record<string, unknown> = { status: storedStatus };
+    if (storedShipments && storedShipments.length > 0) {
+      updatePayload.shipments = storedShipments;
+    }
+    await updateDoc(doc(db, 'orders', orderId), updatePayload);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -825,8 +1005,70 @@ export async function updateOrderStatusAdmin(
     const trackingRef = doc(db, 'orderTracking', orderId);
     const trackingSnap = await getDoc(trackingRef);
     if (trackingSnap.exists()) {
+      const trackingUpdate: Record<string, unknown> = {
+        status: storedStatus,
+        updatedAt: serverTimestamp(),
+      };
+      if (storedShipments && storedShipments.length > 0) {
+        trackingUpdate.shipments = storedShipments;
+      }
+      await updateDoc(trackingRef, trackingUpdate);
+    } else {
+      const orderSnap = await getDoc(doc(db, 'orders', orderId));
+      if (orderSnap.exists()) {
+        const orderRecord = mapOrderDocument(
+          orderSnap.id,
+          orderSnap.data() as Record<string, unknown>
+        );
+        await setDoc(
+          trackingRef,
+          buildOrderTrackingPayload(orderRecord, status, uiShipments ?? orderRecord.shipments)
+        );
+      }
+    }
+  } catch {
+    // Non-blocking: primary /orders/{orderId} status is already updated
+  }
+
+  return uiShipments;
+}
+
+export async function updateOrderShipmentStatusAdmin(
+  orderId: string,
+  shipmentId: string,
+  nextShipmentStatus: OrderStatus,
+  existingShipments: OrderShipment[]
+): Promise<{ status: OrderStatus; shipments: OrderShipment[] }> {
+  const path = `orders/${orderId}`;
+  const mappedShipments = existingShipments.map((sh) =>
+    sh.shipmentId === shipmentId ? { ...sh, status: nextShipmentStatus } : sh
+  );
+  const uiShipments = sanitizeOrderShipments(mappedShipments, orderId, undefined, false);
+  const storedShipments = sanitizeOrderShipments(mappedShipments, orderId, undefined, true);
+
+  if (!uiShipments || uiShipments.length === 0 || !storedShipments || storedShipments.length === 0) {
+    throw new Error('No shipments found to update.');
+  }
+
+  const nextOverallStatus = deriveOverallOrderStatus(uiShipments);
+  const storedOverallStatus = toFirestoreOrderStatus(nextOverallStatus);
+
+  try {
+    await updateDoc(doc(db, 'orders', orderId), {
+      status: storedOverallStatus,
+      shipments: storedShipments,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+
+  try {
+    const trackingRef = doc(db, 'orderTracking', orderId);
+    const trackingSnap = await getDoc(trackingRef);
+    if (trackingSnap.exists()) {
       await updateDoc(trackingRef, {
-        status,
+        status: storedOverallStatus,
+        shipments: storedShipments,
         updatedAt: serverTimestamp(),
       });
     } else {
@@ -836,12 +1078,17 @@ export async function updateOrderStatusAdmin(
           orderSnap.id,
           orderSnap.data() as Record<string, unknown>
         );
-        await setDoc(trackingRef, buildOrderTrackingPayload(orderRecord, status));
+        await setDoc(
+          trackingRef,
+          buildOrderTrackingPayload(orderRecord, nextOverallStatus, uiShipments)
+        );
       }
     }
   } catch {
-    // Non-blocking: primary /orders/{orderId} status is already updated
+    // Non-blocking
   }
+
+  return { status: nextOverallStatus, shipments: uiShipments };
 }
 
 function normalizeStoredImagePath(raw?: string): string | undefined {

@@ -25,6 +25,7 @@ import {
   type PromoOffer,
 } from '../data/products';
 import {
+  buildOrderShipmentsForPin,
   estimateCartDeliveryForPin,
   inferCityFromPinCode,
   isValidIndianPinCode,
@@ -39,6 +40,7 @@ import {
 import type {
   CartItem,
   OrderRecord,
+  OrderShipment,
   PaymentGatewayConfig,
   PaymentMethod,
   PaymentVerificationResult,
@@ -128,6 +130,11 @@ export function CartDrawer({
     shipping: ShippingDetails;
     fallbackNotice?: string | null;
   } | null>(null);
+  const [failedOrderSave, setFailedOrderSave] = useState<{
+    orderId: string;
+    shipping: ShippingDetails;
+    paymentResult: PaymentVerificationResult;
+  } | null>(null);
 
   const razorpayStatus = getRazorpayKeyStatus();
   const isRazorpayActive =
@@ -185,6 +192,7 @@ export function CartDrawer({
       });
       setIsEditingDelivery(false);
       setFormError(null);
+      setFailedOrderSave(null);
       return;
     }
 
@@ -267,6 +275,16 @@ export function CartDrawer({
     crossWhFallback
   );
   const checkoutDeliveryEta = cartDeliverySummary?.estimate ?? null;
+  const plannedShipments = isValidIndianPinCode(activeCheckoutPin)
+    ? buildOrderShipmentsForPin(
+        'PREVIEW',
+        items,
+        catalogProducts,
+        activeCheckoutPin,
+        warehouses,
+        crossWhFallback
+      )
+    : [];
   const unavailableCartItems = isValidIndianPinCode(activeCheckoutPin)
     ? items.filter((item) => {
         const prod = catalogProducts.find((p) => p.id === item.productId);
@@ -372,6 +390,26 @@ export function CartDrawer({
     validatedShipping: ShippingDetails,
     paymentResult: PaymentVerificationResult
   ) => {
+    const orderShipments: OrderShipment[] = buildOrderShipmentsForPin(
+      orderId,
+      items,
+      catalogProducts,
+      validatedShipping.pinCode,
+      warehouses,
+      crossWhFallback
+    ).map((sh) => ({
+      shipmentId: sh.shipmentId,
+      warehouseId: sh.warehouseId,
+      warehouseName: sh.warehouseName,
+      warehouseCity: sh.warehouseCity,
+      warehousePinCode: sh.warehousePinCode,
+      etaLabel: sh.etaLabel,
+      expectedDateLabel: sh.expectedDateLabel,
+      status: sh.status,
+      itemLineIds: sh.itemLineIds,
+      itemsSummary: sh.itemsSummary,
+    }));
+
     const newOrder: OrderRecord = {
       orderId,
       userId: user?.uid,
@@ -385,6 +423,7 @@ export function CartDrawer({
       paymentTransactionId: paymentResult.paymentTransactionId,
       paymentInstrument: paymentResult.paymentInstrument,
       items: [...items],
+      shipments: orderShipments.length > 0 ? orderShipments : undefined,
       subtotal,
       discount,
       promoCode: promoApplicable ? promoCode : null,
@@ -394,13 +433,49 @@ export function CartDrawer({
     };
 
     setSubmittingOrder(true);
+    setFormError(null);
     try {
       await onPlaceOrder(newOrder);
+      setFailedOrderSave(null);
       setIsEditingDelivery(false);
       setConfirmedOrder(newOrder);
       setStep('confirmed');
-    } catch {
-      setFormError('Payment succeeded, but saving the order failed. Please retry.');
+    } catch (err) {
+      setFailedOrderSave({
+        orderId,
+        shipping: validatedShipping,
+        paymentResult,
+      });
+      let detail = '';
+      let diagNote = '';
+      if (err instanceof Error && err.message) {
+        try {
+          const parsed = JSON.parse(err.message) as {
+            error?: string;
+            path?: string;
+            authInfo?: { emailVerified?: boolean | null; providerInfo?: { providerId?: string }[] };
+          };
+          detail = parsed.error || err.message;
+          const provider = parsed.authInfo?.providerInfo?.[0]?.providerId ?? 'none';
+          diagNote = ` (${parsed.path ?? 'orders'} · ${provider} · verified:${String(parsed.authInfo?.emailVerified ?? false)})`;
+        } catch {
+          detail = err.message;
+        }
+      }
+      const lower = detail.toLowerCase();
+      if (lower.includes('quota')) {
+        setFormError(
+          'Daily database write quota exceeded. Your payment was captured — please retry after quota resets.'
+        );
+      } else if (lower.includes('permission')) {
+        setFormError(
+          `Payment succeeded, but saving was blocked by session/permissions${diagNote}. Click Retry Saving Order below.`
+        );
+      } else {
+        setFormError(
+          `Payment succeeded, but saving the order hit a network issue${diagNote}. Click Retry Saving Order below (no re-payment needed).`
+        );
+      }
     } finally {
       setPendingSandboxPayment(null);
       setSubmittingOrder(false);
@@ -865,18 +940,48 @@ export function CartDrawer({
                     </p>
                   </div>
 
-                  {checkoutDeliveryEta && cartDeliverySummary && (
-                    <div className="pt-2.5 border-t border-[#171918]/8 flex items-center justify-between gap-2 text-[11px]">
-                      <span className="inline-flex items-center gap-1.5 font-semibold text-[#007A6E]">
-                        <Truck className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                        Delivery in {checkoutDeliveryEta.formattedEta} ({checkoutDeliveryEta.expectedDateLabel})
-                      </span>
-                      <span className="font-mono text-[#5C6360] shrink-0">
-                        {cartDeliverySummary.fulfillingWarehouses.length > 1
-                          ? `WH ${cartDeliverySummary.fulfillingWarehouses.map((w) => w.pinCode).join(' & ')}`
-                          : `${cartDeliverySummary.usesAlternateWh ? 'Alt ' : ''}WH ${checkoutDeliveryEta.nearestWarehouse.pinCode}`}
-                      </span>
+                  {plannedShipments.length > 1 ? (
+                    <div className="pt-2.5 border-t border-[#171918]/8 space-y-2">
+                      <div className="flex items-center justify-between gap-2 text-[11px]">
+                        <span className="inline-flex items-center gap-1.5 font-semibold text-[#007A6E]">
+                          <Truck className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                          <span>
+                            Split into {plannedShipments.length} Shipments (Fastest ETA per item)
+                          </span>
+                        </span>
+                      </div>
+                      <div className="space-y-2">
+                        {plannedShipments.map((sh, idx) => (
+                          <div
+                            key={sh.warehouseId}
+                            className="p-2.5 rounded-lg bg-[#FAF9F6] border border-[#007A6E]/20 space-y-1 text-[11px]"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-semibold text-[#171918]">
+                                Shipment {idx + 1} of {plannedShipments.length}
+                              </span>
+                              <span className="font-semibold text-[#007A6E] whitespace-nowrap tabular-nums">
+                                Delivery in {sh.etaLabel}
+                              </span>
+                            </div>
+                            <p className="text-[10px] text-[#5C6360]">
+                              {sh.expectedDateLabel} · {sh.itemsSummary.join(', ')}
+                            </p>
+                          </div>
+                        ))}
+                      </div>
                     </div>
+                  ) : (
+                    checkoutDeliveryEta &&
+                    cartDeliverySummary && (
+                      <div className="pt-2.5 border-t border-[#171918]/8 flex items-center justify-between gap-2 text-[11px]">
+                        <span className="inline-flex items-center gap-1.5 font-semibold text-[#007A6E]">
+                          <Truck className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                          Delivery in {checkoutDeliveryEta.formattedEta} (
+                          {checkoutDeliveryEta.expectedDateLabel})
+                        </span>
+                      </div>
+                    )
                   )}
                 </div>
               ) : (
@@ -1010,25 +1115,52 @@ export function CartDrawer({
                     </div>
                   </div>
 
-                  {checkoutDeliveryEta && cartDeliverySummary && (
-                    <div className="p-3 rounded-xl bg-[#007A6E]/[0.07] border border-[#007A6E]/20 flex items-center justify-between gap-2 text-xs">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <Clock className="w-4 h-4 text-[#007A6E] shrink-0" aria-hidden="true" />
-                        <div className="min-w-0">
-                          <p className="font-semibold text-[#171918]">
-                            Delivery in {checkoutDeliveryEta.formattedEta}{' '}
-                            <span className="font-normal text-[#4A504D]">
-                              · {checkoutDeliveryEta.expectedDateLabel}
-                            </span>
-                          </p>
-                          <p className="text-[11px] text-[#5C6360] truncate">
-                            {cartDeliverySummary.fulfillingWarehouses.length > 1
-                              ? `Fulfilled from WH ${cartDeliverySummary.fulfillingWarehouses.map((w) => w.pinCode).join(' & ')}`
-                              : `${cartDeliverySummary.usesAlternateWh ? 'Alternate WH: ' : 'From '}${checkoutDeliveryEta.nearestWarehouse.name} (WH ${checkoutDeliveryEta.nearestWarehouse.pinCode})`}
-                          </p>
-                        </div>
+                  {plannedShipments.length > 1 ? (
+                    <div className="p-3 rounded-xl bg-[#007A6E]/[0.06] border border-[#007A6E]/20 space-y-2 text-xs">
+                      <p className="font-semibold text-[#007A6E] flex items-center gap-1.5">
+                        <Truck className="w-4 h-4 shrink-0" aria-hidden="true" />
+                        <span>
+                          {plannedShipments.length} Separate Shipments (Earliest ETA per item)
+                        </span>
+                      </p>
+                      <div className="space-y-1.5">
+                        {plannedShipments.map((sh, idx) => (
+                          <div
+                            key={sh.warehouseId}
+                            className="p-2 rounded-lg bg-white border border-[#171918]/8 text-[11px]"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-semibold text-[#171918]">
+                                Shipment {idx + 1} of {plannedShipments.length}
+                              </span>
+                              <span className="font-semibold text-[#007A6E] tabular-nums whitespace-nowrap">
+                                Delivery in {sh.etaLabel}
+                              </span>
+                            </div>
+                            <p className="text-[10px] text-[#5C6360] mt-0.5">
+                              {sh.expectedDateLabel} · {sh.itemsSummary.join(', ')}
+                            </p>
+                          </div>
+                        ))}
                       </div>
                     </div>
+                  ) : (
+                    checkoutDeliveryEta &&
+                    cartDeliverySummary && (
+                      <div className="p-3 rounded-xl bg-[#007A6E]/[0.07] border border-[#007A6E]/20 flex items-center justify-between gap-2 text-xs">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <Clock className="w-4 h-4 text-[#007A6E] shrink-0" aria-hidden="true" />
+                          <div className="min-w-0">
+                            <p className="font-semibold text-[#171918]">
+                              Delivery in {checkoutDeliveryEta.formattedEta}{' '}
+                              <span className="font-normal text-[#4A504D]">
+                                · {checkoutDeliveryEta.expectedDateLabel}
+                              </span>
+                            </p>
+                          </div>
+                        </div>
+                      </div>
+                    )
                   )}
 
                   <button
@@ -1054,16 +1186,34 @@ export function CartDrawer({
                     Unavailable for PIN <span className="font-mono">{activeCheckoutPin}</span>:
                   </p>
                   <p>
-                    {unavailableCartItems.map((i) => i.shortName).join(', ')} is out of stock at the
-                    serving warehouse. Remove it from your bag or update your delivery PIN.
+                    {unavailableCartItems.map((i) => i.shortName).join(', ')} is currently
+                    unavailable for this PIN. Remove it from your bag or update your delivery PIN.
                   </p>
                 </div>
               )}
 
               {formError && (
-                <p className="text-xs text-[#B91C1C] bg-[#FEE2E2] px-3 py-2 rounded-lg">
-                  {formError}
-                </p>
+                <div className="text-xs text-[#B91C1C] bg-[#FEE2E2] px-3 py-2.5 rounded-lg space-y-2">
+                  <p>{formError}</p>
+                  {failedOrderSave && (
+                    <button
+                      type="button"
+                      disabled={submittingOrder}
+                      onClick={() => {
+                        void finalizeOrderPlacement(
+                          failedOrderSave.orderId,
+                          failedOrderSave.shipping,
+                          failedOrderSave.paymentResult
+                        );
+                      }}
+                      className="inline-flex items-center justify-center px-3 py-1.5 rounded-md bg-[#B91C1C] text-white font-semibold hover:bg-[#991B1B] transition-colors cursor-pointer disabled:opacity-60"
+                    >
+                      {submittingOrder
+                        ? 'Retrying Order Save...'
+                        : 'Retry Saving Order (No Re-Payment)'}
+                    </button>
+                  )}
+                </div>
               )}
 
               <div className="p-4 rounded-xl bg-[#EFECE5] text-xs space-y-1.5">
@@ -1124,9 +1274,35 @@ export function CartDrawer({
                 Thank you, {confirmedOrder.shipping.fullName.split(' ')[0]}.
               </h3>
               <p className="mt-2 text-sm text-[#4A504D] leading-relaxed">
-                Your Snackergy bars are queued for fresh batch packing at our Bengaluru kitchen.
-                Estimated delivery in 2–4 business days.
+                {confirmedOrder.shipments && confirmedOrder.shipments.length > 1
+                  ? `Created ${confirmedOrder.shipments.length} separate shipments so each item arrives at its earliest delivery timeline.`
+                  : confirmedOrder.shipments && confirmedOrder.shipments.length === 1
+                    ? `Estimated delivery in ${confirmedOrder.shipments[0].etaLabel} (${confirmedOrder.shipments[0].expectedDateLabel}).`
+                    : 'Your Snackergy bars are queued for fresh batch packing. Estimated delivery in 2–4 business days.'}
               </p>
+
+              {confirmedOrder.shipments && confirmedOrder.shipments.length > 1 && (
+                <div className="mt-4 space-y-2">
+                  {confirmedOrder.shipments.map((sh, idx) => (
+                    <div
+                      key={sh.shipmentId}
+                      className="p-3 rounded-xl bg-[#007A6E]/[0.06] border border-[#007A6E]/20 text-xs space-y-1"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold text-[#171918]">
+                          Shipment {idx + 1} of {confirmedOrder.shipments!.length} ·{' '}
+                          <span className="font-mono text-[#007A6E]">#{sh.shipmentId}</span>
+                        </span>
+                        <span className="font-semibold text-[#007A6E] tabular-nums whitespace-nowrap">
+                          {sh.etaLabel}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-[#4A504D]">{sh.expectedDateLabel}</p>
+                      <p className="text-[11px] text-[#5C6360]">{sh.itemsSummary.join(', ')}</p>
+                    </div>
+                  ))}
+                </div>
+              )}
 
               <div className="mt-6 p-4 rounded-xl bg-white border border-[#171918]/10 space-y-3 text-xs">
                 <div className="flex justify-between">

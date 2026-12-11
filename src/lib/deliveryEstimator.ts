@@ -664,4 +664,103 @@ export function estimateCartDeliveryForPin(
   };
 }
 
+export interface ShipmentPlanInputItem {
+  lineId: string;
+  productId: string;
+  name: string;
+  shortName: string;
+  packLabel: string;
+  quantity: number;
+}
+
+export interface PlannedShipment {
+  shipmentId: string;
+  warehouseId: string;
+  warehouseName: string;
+  warehouseCity: string;
+  warehousePinCode: string;
+  etaLabel: string;
+  expectedDateLabel: string;
+  totalHours: number;
+  distanceKm: number;
+  status: 'Confirmed — Preparing Shipment';
+  itemLineIds: string[];
+  itemsSummary: string[];
+  items: ShipmentPlanInputItem[];
+}
+
+export function buildOrderShipmentsForPin(
+  orderId: string,
+  cartItems: ShipmentPlanInputItem[],
+  catalogProducts: { id: string; stock: number }[],
+  rawPinCode: string,
+  warehouses: WarehouseLocation[],
+  crossWhFallback: boolean,
+  now: Date = new Date()
+): PlannedShipment[] {
+  if (cartItems.length === 0) return [];
+  const baseNearest = estimateDeliveryForPin(rawPinCode, warehouses, now);
+  if (!baseNearest) return [];
+
+  const grouped = new Map<
+    string,
+    {
+      warehouse: WarehouseLocation;
+      estimate: DeliveryEstimate;
+      items: ShipmentPlanInputItem[];
+    }
+  >();
+
+  for (const item of cartItems) {
+    const product = catalogProducts.find((p) => p.id === item.productId) ?? {
+      id: item.productId,
+      stock: 50,
+    };
+    const avail = resolveProductAvailabilityForPin(
+      product,
+      rawPinCode,
+      warehouses,
+      crossWhFallback,
+      now
+    );
+    const chosenEstimate = avail.servingEstimate ?? avail.nearestEstimate ?? baseNearest;
+    const wh = chosenEstimate.nearestWarehouse;
+
+    const existing = grouped.get(wh.id);
+    if (existing) {
+      existing.items.push(item);
+    } else {
+      grouped.set(wh.id, {
+        warehouse: wh,
+        estimate: chosenEstimate,
+        items: [item],
+      });
+    }
+  }
+
+  // Sort shipments so Shipment 1 is always the earliest-arriving WH
+  const sortedGroups = Array.from(grouped.values()).sort(
+    (a, b) =>
+      a.estimate.totalHours - b.estimate.totalHours ||
+      a.estimate.distanceKm - b.estimate.distanceKm
+  );
+
+  return sortedGroups.map((group, index) => ({
+    shipmentId: `${orderId}-S${index + 1}`,
+    warehouseId: group.warehouse.id,
+    warehouseName: group.warehouse.name,
+    warehouseCity: group.warehouse.city,
+    warehousePinCode: group.warehouse.pinCode,
+    etaLabel: group.estimate.formattedEta,
+    expectedDateLabel: group.estimate.expectedDateLabel,
+    totalHours: group.estimate.totalHours,
+    distanceKm: group.estimate.distanceKm,
+    status: 'Confirmed — Preparing Shipment',
+    itemLineIds: group.items.map((i) => i.lineId),
+    itemsSummary: group.items.map((i) => `${i.quantity}× ${i.shortName} · ${i.packLabel}`),
+    items: group.items,
+  }));
+}
+
+
 

@@ -50,6 +50,19 @@ export type OrderStatus =
   | 'Packed & Dispatched'
   | 'Delivered';
 
+export interface OrderShipment {
+  shipmentId: string;
+  warehouseId: string;
+  warehouseName: string;
+  warehouseCity: string;
+  warehousePinCode: string;
+  etaLabel: string;
+  expectedDateLabel: string;
+  status: OrderStatus;
+  itemLineIds: string[];
+  itemsSummary: string[];
+}
+
 export interface OrderRecord {
   orderId: string;
   userId?: string;
@@ -63,6 +76,7 @@ export interface OrderRecord {
   paymentTransactionId?: string;
   paymentInstrument?: string;
   items: CartItem[];
+  shipments?: OrderShipment[];
   subtotal: number;
   discount: number;
   promoCode: string | null;

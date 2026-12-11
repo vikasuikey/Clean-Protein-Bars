@@ -2,7 +2,6 @@ import { useEffect, useMemo, useState } from 'react';
 import { Check, LocateFixed, MapPin, Minus, Plus, Star, Truck, X } from 'lucide-react';
 import { formatINR, type PackOption, type Product } from '../data/products';
 import {
-  formatWarehouseRankLabel,
   isValidIndianPinCode,
   resolveProductAvailabilityForPin,
   type WarehouseLocation,
@@ -194,11 +193,7 @@ export function ProductDetailModal({
                 availability && !availability.available ? 'text-[#B91C1C]' : 'text-[#007A6E]'
               }`}
             >
-              {availability && !availability.available
-                ? 'Out of Stock'
-                : availability?.routedFromAlternateWh
-                  ? `In Stock (${formatWarehouseRankLabel(availability.fulfillmentRank)})`
-                  : 'In Stock'}
+              {availability && !availability.available ? 'Out of Stock' : 'In Stock'}
             </span>
           </div>
 
@@ -381,9 +376,9 @@ export function ProductDetailModal({
             </button>
           </div>
 
-          {/* Live PIN Delivery Estimator & WH Stock Availability */}
+          {/* Live PIN Delivery Timeline (WH location kept internal) */}
           <div
-            className={`mt-4 p-3.5 rounded-xl border space-y-2.5 ${
+            className={`mt-4 p-3.5 rounded-xl border space-y-2 ${
               availability && !availability.available
                 ? 'bg-[#FEF2F2] border-[#FECACA]'
                 : 'bg-white border-[#171918]/10'
@@ -399,16 +394,12 @@ export function ProductDetailModal({
                 />
                 <span>
                   {availability && !availability.available
-                    ? crossWhFallback
-                      ? 'Out of stock across all active warehouses'
-                      : availability.nearestEstimate
-                        ? `Out of stock at ${availability.nearestEstimate.nearestWarehouse.city} WH (${availability.nearestEstimate.nearestWarehouse.pinCode})`
-                        : 'Currently out of stock at active warehouse'
+                    ? deliveryPinCode
+                      ? `Currently unavailable for PIN ${deliveryPinCode}`
+                      : 'Currently out of stock'
                     : deliveryEta
-                      ? availability?.routedFromAlternateWh
-                        ? `${formatWarehouseRankLabel(availability.fulfillmentRank)} · ${deliveryEta.formattedEta} (${deliveryEta.expectedDateLabel})`
-                        : `Earliest Delivery · ${deliveryEta.formattedEta} (${deliveryEta.expectedDateLabel})`
-                      : 'Check availability & delivery time by PIN'}
+                      ? `Delivery in ${deliveryEta.formattedEta} (${deliveryEta.expectedDateLabel})`
+                      : 'Check delivery timeline by PIN'}
                 </span>
               </div>
               <div className="flex items-center gap-1.5">
@@ -451,21 +442,11 @@ export function ProductDetailModal({
             </div>
             {availability?.available && deliveryEta && (
               <p className="text-[11px] text-[#5C6360]">
-                {availability.routedFromAlternateWh && availability.nearestEstimate ? (
-                  <>
-                    Out of stock at nearest WH{' '}
-                    <span className="font-mono">
-                      {availability.nearestEstimate.nearestWarehouse.pinCode}
-                    </span>{' '}
-                    — shipping from{' '}
-                  </>
-                ) : (
-                  'From '
-                )}
-                <strong className="text-[#171918]">{deliveryEta.nearestWarehouse.name}</strong> (WH{' '}
-                <span className="font-mono">{deliveryEta.nearestWarehouse.pinCode}</span>)
-                {deliveryEta.distanceKm > 0 ? ` · ~${deliveryEta.distanceKm} km` : ' · Hyperlocal'}{' '}
-                · {deliveryEta.zoneLabel}
+                Delivering to PIN{' '}
+                <span className="font-mono font-medium text-[#171918]">
+                  {deliveryEta.customerPinCode}
+                </span>
+                {deliveryEta.customerCityHint ? ` (${deliveryEta.customerCityHint})` : ''}
                 {availability.stockCount <= 5 && (
                   <span className="text-[#B45309] font-semibold">
                     {' '}
@@ -473,37 +454,6 @@ export function ProductDetailModal({
                   </span>
                 )}
               </p>
-            )}
-            {availability && availability.rankedOptions.length > 1 && (
-              <div className="pt-2 border-t border-[#171918]/8 space-y-1">
-                {availability.rankedOptions.slice(0, 3).map((opt) => (
-                  <div
-                    key={opt.warehouse.id}
-                    className="flex items-center justify-between gap-2 text-[11px]"
-                  >
-                    <span className="truncate text-[#4A504D]">
-                      <span className="font-mono text-[#171918]">#{opt.rank}</span>{' '}
-                      {opt.warehouse.city} WH{' '}
-                      <span className="font-mono">{opt.warehouse.pinCode}</span>
-                    </span>
-                    <span
-                      className={`font-medium whitespace-nowrap tabular-nums ${
-                        opt.selected
-                          ? 'text-[#007A6E] font-semibold'
-                          : opt.stock === 0
-                            ? 'text-[#B91C1C]'
-                            : 'text-[#5C6360]'
-                      }`}
-                    >
-                      {opt.stock === 0
-                        ? 'Out of stock'
-                        : opt.selected
-                          ? `${opt.estimate.formattedEta} · Selected`
-                          : opt.estimate.formattedEta}
-                    </span>
-                  </div>
-                ))}
-              </div>
             )}
           </div>
 

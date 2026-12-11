@@ -59,6 +59,7 @@ import {
 import type {
   CartItem,
   OrderRecord,
+  OrderShipment,
   OrderStatus,
   PaymentGatewayConfig,
   ShippingDetails,
@@ -883,11 +884,19 @@ export default function App() {
         onSaveWarehouseSettings={handleSaveWarehouseSettings}
         onClose={() => setAdminOpen(false)}
         onOpenInvoice={setInvoiceOrder}
-        onOrderStatusChanged={(orderId: string, status: OrderStatus) => {
+        onOrderStatusChanged={(
+          orderId: string,
+          status: OrderStatus,
+          shipments?: OrderShipment[]
+        ) => {
           setOrders((prev) =>
-            prev.map((o) => (o.orderId === orderId ? { ...o, status } : o))
+            prev.map((o) =>
+              o.orderId === orderId
+                ? { ...o, status, shipments: shipments ?? o.shipments }
+                : o
+            )
           );
-          setToastMessage(`Order #${orderId} marked as ${status}`);
+          setToastMessage(`Order #${orderId} updated to ${status}`);
         }}
       />
 
