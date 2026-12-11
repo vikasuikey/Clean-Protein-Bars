@@ -38,6 +38,10 @@ service cloud.firestore {
       return id is string && id.size() >= 8 && id.size() <= 20 && id.matches('^SNK-[0-9]{4,8}$');
     }
 
+    function isValidPromoCode(code) {
+      return code is string && code.size() >= 2 && code.size() <= 24 && code.matches('^[A-Z0-9_\\-]+$');
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -180,6 +184,86 @@ service cloud.firestore {
         && incoming().updatedAt == request.time;
 
       allow delete: if false;
+    }
+
+    // Storefront Catalog (Publicly readable; strictly verified store admin writable)
+    function isValidPackOption(pack) {
+      return pack is map
+        && pack.keys().hasAll(['id', 'label', 'barsCount', 'price', 'originalPrice'])
+        && pack.keys().hasOnly(['id', 'label', 'barsCount', 'price', 'originalPrice', 'note'])
+        && pack.id is string && pack.id.size() >= 1 && pack.id.size() <= 60
+        && pack.label is string && pack.label.size() >= 1 && pack.label.size() <= 80
+        && pack.barsCount is int && pack.barsCount >= 1 && pack.barsCount <= 100
+        && pack.price is number && pack.price >= 1 && pack.price <= 100000
+        && pack.originalPrice is number && pack.originalPrice >= 1 && pack.originalPrice <= 100000
+        && (!('note' in pack) || (pack.note is string && pack.note.size() <= 60));
+    }
+
+    function isValidCatalogItem(data, productId) {
+      return data.keys().hasAll([
+          'id', 'name', 'shortName', 'category', 'categoryLabel',
+          'tagline', 'description', 'price', 'originalPrice', 'stock',
+          'packOptions', 'nutrition', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'name', 'shortName', 'category', 'categoryLabel',
+          'tagline', 'description', 'longDescription', 'price', 'originalPrice',
+          'image', 'imageAlt', 'customVisual', 'accentColor', 'highlightNote',
+          'rating', 'reviewCount', 'stock', 'isCustomizableBox', 'nutrition',
+          'ingredients', 'allergens', 'dietary', 'packOptions',
+          'isHidden', 'isCustom', 'updatedAt'
+        ])
+        && data.id is string && data.id == productId && isValidId(data.id)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 160
+        && data.shortName is string && data.shortName.size() >= 1 && data.shortName.size() <= 80
+        && data.category is string && data.category in ['protein-bars', 'energy-bars', 'bundles', 'subscription']
+        && data.categoryLabel is string && data.categoryLabel.size() >= 1 && data.categoryLabel.size() <= 60
+        && data.tagline is string && data.tagline.size() <= 240
+        && data.description is string && data.description.size() <= 600
+        && (!('longDescription' in data) || (data.longDescription is string && data.longDescription.size() <= 1200))
+        && data.price is number && data.price >= 1 && data.price <= 100000
+        && data.originalPrice is number && data.originalPrice >= 1 && data.originalPrice <= 100000
+        && data.stock is int && data.stock >= 0 && data.stock <= 100000
+        && data.packOptions is list && data.packOptions.size() >= 1 && data.packOptions.size() <= 8
+        && isValidPackOption(data.packOptions[0])
+        && data.nutrition is map
+        && (!('isHidden' in data) || data.isHidden is bool)
+        && (!('isCustom' in data) || data.isCustom is bool)
+        && data.updatedAt is timestamp;
+    }
+
+    match /catalog/{productId} {
+      allow get, list: if true;
+
+      allow create, update: if isAdmin()
+        && isValidId(productId)
+        && isValidCatalogItem(incoming(), productId)
+        && incoming().updatedAt == request.time;
+
+      allow delete: if isAdmin() && isValidId(productId);
+    }
+
+    // Storefront Promo Offers (Publicly readable; strictly verified store admin writable)
+    function isValidPromo(data, promoCode) {
+      return data.keys().hasAll(['code', 'discountPercent', 'minOrder', 'label', 'active', 'updatedAt'])
+        && data.keys().hasOnly(['code', 'discountPercent', 'minOrder', 'label', 'active', 'updatedAt'])
+        && data.code is string && data.code == promoCode && isValidPromoCode(data.code)
+        && data.discountPercent is number && data.discountPercent >= 1 && data.discountPercent <= 90
+        && data.minOrder is number && data.minOrder >= 0 && data.minOrder <= 500000
+        && data.label is string && data.label.size() >= 1 && data.label.size() <= 120
+        && data.active is bool
+        && data.updatedAt is timestamp;
+    }
+
+    match /promos/{promoCode} {
+      allow get, list: if true;
+
+      allow create, update: if isAdmin()
+        && isValidPromoCode(promoCode)
+        && isValidPromo(incoming(), promoCode)
+        && incoming().updatedAt == request.time;
+
+      allow delete: if isAdmin() && isValidPromoCode(promoCode);
     }
   }
 }

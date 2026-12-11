@@ -16,9 +16,9 @@ import {
 } from 'lucide-react';
 import {
   FREE_SHIPPING_THRESHOLD,
-  PROMO_CODES,
   STANDARD_SHIPPING_FEE,
   formatINR,
+  type PromoOffer,
 } from '../data/products';
 import type { CartItem, OrderRecord, PaymentMethod, ShippingDetails } from '../types/cart';
 
@@ -26,6 +26,7 @@ interface CartDrawerProps {
   isOpen: boolean;
   items: CartItem[];
   promoCode: string | null;
+  promoOffers: PromoOffer[];
   user: User | null;
   savedCustomerShipping: ShippingDetails | null;
   customerProfileLoading: boolean;
@@ -48,6 +49,7 @@ export function CartDrawer({
   isOpen,
   items,
   promoCode,
+  promoOffers,
   user,
   savedCustomerShipping,
   customerProfileLoading,
@@ -148,9 +150,12 @@ export function CartDrawer({
 
   if (!isOpen) return null;
 
+  const activePromos = promoOffers.filter((p) => p.active);
   const subtotal = items.reduce((sum, item) => sum + item.unitPrice * item.quantity, 0);
   const totalItemCount = items.reduce((acc, i) => acc + i.quantity, 0);
-  const promoRule = promoCode ? PROMO_CODES[promoCode] : undefined;
+  const promoRule = promoCode
+    ? activePromos.find((p) => p.code.toUpperCase() === promoCode.toUpperCase())
+    : undefined;
   const promoApplicable = Boolean(promoRule && subtotal >= promoRule.minOrder);
   const discount = promoApplicable && promoRule ? Math.round((subtotal * promoRule.discountPercent) / 100) : 0;
   const discountedSubtotal = Math.max(0, subtotal - discount);
@@ -175,9 +180,17 @@ export function CartDrawer({
     setPromoError(null);
 
     if (!normalized) return;
-    const rule = PROMO_CODES[normalized];
+    const rule = activePromos.find((p) => p.code.toUpperCase() === normalized);
     if (!rule) {
-      setPromoError('Code not recognized. Try FIRST10 or SNACK20.');
+      const sampleCodes = activePromos
+        .slice(0, 2)
+        .map((p) => p.code)
+        .join(' or ');
+      setPromoError(
+        sampleCodes
+          ? `Code not active or recognized. Try ${sampleCodes}.`
+          : 'Promo code is not active right now.'
+      );
       return;
     }
     if (subtotal < rule.minOrder) {
@@ -456,11 +469,11 @@ export function CartDrawer({
               <div className="p-6 border-t border-[#171918]/10 bg-white space-y-4 shrink-0">
                 {/* Promo Code Input */}
                 <div>
-                  {promoCode && promoApplicable ? (
+                  {promoCode && promoApplicable && promoRule ? (
                     <div className="flex items-center justify-between px-3 py-2 rounded-lg bg-[#007A6E]/8 text-xs">
                       <span className="text-[#00635A] font-medium">
                         Promo <strong className="font-mono">{promoCode}</strong> applied (
-                        {PROMO_CODES[promoCode]?.label})
+                        {promoRule.label})
                       </span>
                       <button
                         type="button"
@@ -476,7 +489,11 @@ export function CartDrawer({
                         type="text"
                         value={promoInput}
                         onChange={(e) => setPromoInput(e.target.value)}
-                        placeholder="Promo code (try FIRST10)"
+                        placeholder={
+                          activePromos[0]
+                            ? `Promo code (try ${activePromos[0].code})`
+                            : 'Enter promo code'
+                        }
                         aria-label="Promo code"
                         className="flex-1 px-3 py-2 text-xs bg-[#FAF9F6] border border-[#171918]/15 rounded-lg text-[#171918] uppercase placeholder:normal-case focus:outline-none focus:border-[#007A6E]"
                       />

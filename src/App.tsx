@@ -16,14 +16,29 @@ import { OrderTrackerModal } from './components/OrderTrackerModal';
 import { ProductDetailModal } from './components/ProductDetailModal';
 import { PWAInstallSection } from './components/PWAInstallSection';
 import { ReviewsAndNewsletter } from './components/ReviewsAndNewsletter';
-import { SNACKERGY_PRODUCTS, type PackOption, type Product } from './data/products';
+import {
+  DEFAULT_PROMO_OFFERS,
+  SNACKERGY_PRODUCTS,
+  resolveProductImage,
+  type PackOption,
+  type Product,
+  type PromoOffer,
+} from './data/products';
 import {
   auth,
+  deleteCatalogProductAdmin,
+  deletePromoOfferAdmin,
+  fetchCatalogOverrides,
+  fetchPromoOffers,
   fetchUserOrders,
   fetchUserProfile,
   isCompleteShippingDetails,
+  mergeCatalogProducts,
+  mergePromoOffers,
+  saveCatalogProductAdmin,
   saveCustomerShippingDetails,
   saveOrderToFirestore,
+  savePromoOfferAdmin,
   syncUserProfile,
 } from './lib/firebase';
 import type { CartItem, OrderRecord, OrderStatus, ShippingDetails } from './types/cart';
@@ -47,6 +62,8 @@ export default function App() {
   const [orders, setOrders] = useState<OrderRecord[]>(() =>
     readStorage<OrderRecord[]>(ORDERS_STORAGE_KEY, [])
   );
+  const [catalogProducts, setCatalogProducts] = useState<Product[]>(SNACKERGY_PRODUCTS);
+  const [promoOffers, setPromoOffers] = useState<PromoOffer[]>(DEFAULT_PROMO_OFFERS);
   const [promoCode, setPromoCode] = useState<string | null>(null);
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
   const [cartOpen, setCartOpen] = useState(false);
@@ -76,6 +93,29 @@ export default function App() {
       setAuthReady(true);
     });
     return unsubscribe;
+  }, []);
+
+  // Load live catalog overrides & promo offers from Firestore for all shoppers
+  useEffect(() => {
+    let cancelled = false;
+    const loadStorefrontConfig = async () => {
+      const [catalogRes, promosRes] = await Promise.allSettled([
+        fetchCatalogOverrides(),
+        fetchPromoOffers(),
+      ]);
+      if (cancelled) return;
+
+      if (catalogRes.status === 'fulfilled' && catalogRes.value.length > 0) {
+        setCatalogProducts(mergeCatalogProducts(SNACKERGY_PRODUCTS, catalogRes.value));
+      }
+      if (promosRes.status === 'fulfilled' && promosRes.value.length > 0) {
+        setPromoOffers(mergePromoOffers(DEFAULT_PROMO_OFFERS, promosRes.value));
+      }
+    };
+    void loadStorefrontConfig();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   // Load persisted Firestore customer profile & orders once authenticated
@@ -163,17 +203,25 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [toastMessage]);
 
+  const visibleCatalogProducts = useMemo(
+    () => catalogProducts.filter((p) => !p.isHidden),
+    [catalogProducts]
+  );
+
   const singleBarFlavors = useMemo(
     () =>
-      SNACKERGY_PRODUCTS.filter(
+      visibleCatalogProducts.filter(
         (p) => p.category === 'protein-bars' || p.category === 'energy-bars'
       ),
-    []
+    [visibleCatalogProducts]
   );
 
   const customMonthlyBoxProduct = useMemo(
-    () => SNACKERGY_PRODUCTS.find((p) => p.isCustomizableBox) ?? SNACKERGY_PRODUCTS[0],
-    []
+    () =>
+      visibleCatalogProducts.find((p) => p.isCustomizableBox) ??
+      visibleCatalogProducts[0] ??
+      SNACKERGY_PRODUCTS[0],
+    [visibleCatalogProducts]
   );
 
   const totalBagCount = useMemo(
@@ -310,6 +358,67 @@ export default function App() {
     setToastMessage(`Promo code ${code} applied to your bag`);
   };
 
+  const handleSaveCatalogProduct = async (product: Product) => {
+    await saveCatalogProductAdmin(product);
+    const resolvedProduct: Product = {
+      ...product,
+      image: resolveProductImage(product.image),
+    };
+    setCatalogProducts((prev) => {
+      const exists = prev.some((p) => p.id === resolvedProduct.id);
+      if (exists) {
+        return prev.map((p) => (p.id === resolvedProduct.id ? resolvedProduct : p));
+      }
+      return [...prev, resolvedProduct];
+    });
+    setToastMessage(`Saved "${product.shortName || product.name}" to live storefront`);
+  };
+
+  const handleDeleteOrResetCatalogProduct = async (product: Product) => {
+    await deleteCatalogProductAdmin(product.id);
+    const defaultMatch = SNACKERGY_PRODUCTS.find((p) => p.id === product.id);
+    setCatalogProducts((prev) => {
+      if (defaultMatch) {
+        return prev.map((p) => (p.id === product.id ? defaultMatch : p));
+      }
+      return prev.filter((p) => p.id !== product.id);
+    });
+    setToastMessage(
+      defaultMatch
+        ? `Reset "${defaultMatch.shortName}" to default pricing`
+        : `Deleted "${product.shortName}" from catalog`
+    );
+  };
+
+  const handleSavePromoOffer = async (offer: PromoOffer) => {
+    const saved = await savePromoOfferAdmin(offer);
+    setPromoOffers((prev) => {
+      const exists = prev.some((p) => p.code.toUpperCase() === saved.code.toUpperCase());
+      if (exists) {
+        return prev.map((p) =>
+          p.code.toUpperCase() === saved.code.toUpperCase() ? saved : p
+        );
+      }
+      return [...prev, saved];
+    });
+    setToastMessage(`Saved promo offer ${saved.code}`);
+  };
+
+  const handleDeletePromoOffer = async (code: string) => {
+    const upper = code.toUpperCase();
+    await deletePromoOfferAdmin(upper);
+    const defaultMatch = DEFAULT_PROMO_OFFERS.find((p) => p.code === upper);
+    setPromoOffers((prev) => {
+      if (defaultMatch) {
+        return prev.map((p) => (p.code === upper ? defaultMatch : p));
+      }
+      return prev.filter((p) => p.code !== upper);
+    });
+    setToastMessage(
+      defaultMatch ? `Reset ${upper} to default offer` : `Removed promo code ${upper}`
+    );
+  };
+
   const scrollToShop = () => {
     document.getElementById('shop')?.scrollIntoView({ behavior: 'smooth' });
   };
@@ -329,7 +438,7 @@ export default function App() {
         />
 
         <CatalogSection
-          products={SNACKERGY_PRODUCTS}
+          products={visibleCatalogProducts}
           onSelectProduct={setSelectedProduct}
           onQuickAdd={handleQuickAdd}
         />
@@ -377,6 +486,7 @@ export default function App() {
         isOpen={cartOpen}
         items={cartItems}
         promoCode={promoCode}
+        promoOffers={promoOffers}
         user={user}
         savedCustomerShipping={savedCustomerShipping}
         customerProfileLoading={customerProfileLoading}
@@ -421,6 +531,12 @@ export default function App() {
       <AdminPortalModal
         isOpen={adminOpen}
         user={user}
+        catalogProducts={catalogProducts}
+        promoOffers={promoOffers}
+        onSaveCatalogProduct={handleSaveCatalogProduct}
+        onDeleteOrResetCatalogProduct={handleDeleteOrResetCatalogProduct}
+        onSavePromoOffer={handleSavePromoOffer}
+        onDeletePromoOffer={handleDeletePromoOffer}
         onClose={() => setAdminOpen(false)}
         onOpenInvoice={setInvoiceOrder}
         onOrderStatusChanged={(orderId: string, status: OrderStatus) => {

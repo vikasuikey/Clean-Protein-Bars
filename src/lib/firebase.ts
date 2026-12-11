@@ -7,6 +7,7 @@ import {
 import {
   Timestamp,
   collection,
+  deleteDoc,
   doc,
   getDoc,
   getDocFromServer,
@@ -20,6 +21,13 @@ import {
   where,
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
+import {
+  resolveProductImage,
+  type PackOption,
+  type Product,
+  type ProductCategory,
+  type PromoOffer,
+} from '../data/products';
 import type { OrderRecord, OrderStatus, ShippingDetails } from '../types/cart';
 
 export const ADMIN_EMAIL = 'vikasuikey123@gmail.com';
@@ -470,5 +478,276 @@ export async function updateOrderStatusAdmin(
     await updateDoc(doc(db, 'orders', orderId), { status });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+function normalizeStoredImagePath(raw?: string): string | undefined {
+  if (!raw) return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  return trimmed.replace(/^\/Clean-Protein-Bars\//, '').replace(/^\//, '');
+}
+
+function isValidCategory(val: unknown): val is ProductCategory {
+  return (
+    val === 'protein-bars' ||
+    val === 'energy-bars' ||
+    val === 'bundles' ||
+    val === 'subscription'
+  );
+}
+
+export async function fetchCatalogOverrides(): Promise<Product[]> {
+  const path = 'catalog';
+  try {
+    const snap = await getDocs(query(collection(db, path), limit(100)));
+    return snap.docs.map((docSnap) => {
+      const data = docSnap.data();
+      const rawPacks = Array.isArray(data.packOptions) ? data.packOptions : [];
+      const packOptions: PackOption[] = rawPacks.map((p: Record<string, unknown>, idx: number) => ({
+        id: String(p.id ?? `pack-${idx + 1}`),
+        label: String(p.label ?? 'Single Pack'),
+        barsCount: Math.max(1, Math.round(Number(p.barsCount ?? 1))),
+        price: Math.max(1, Number(p.price ?? data.price ?? 199)),
+        originalPrice: Math.max(1, Number(p.originalPrice ?? p.price ?? data.originalPrice ?? 249)),
+        ...(typeof p.note === 'string' && p.note.trim() ? { note: p.note.trim() } : {}),
+      }));
+
+      const rawNutrition = (data.nutrition ?? {}) as Record<string, unknown>;
+      const rawImage = typeof data.image === 'string' ? data.image : undefined;
+
+      return {
+        id: String(data.id ?? docSnap.id),
+        name: String(data.name ?? 'Snackergy Item'),
+        shortName: String(data.shortName ?? data.name ?? 'Snackergy'),
+        category: isValidCategory(data.category) ? data.category : 'protein-bars',
+        categoryLabel: String(data.categoryLabel ?? 'Protein Bar'),
+        tagline: String(data.tagline ?? ''),
+        description: String(data.description ?? ''),
+        longDescription: String(data.longDescription ?? data.description ?? ''),
+        price: Math.max(1, Number(data.price ?? packOptions[0]?.price ?? 249)),
+        originalPrice: Math.max(1, Number(data.originalPrice ?? packOptions[0]?.originalPrice ?? 299)),
+        image: resolveProductImage(rawImage),
+        imageAlt: String(data.imageAlt ?? data.name ?? 'Snackergy bar'),
+        customVisual: data.customVisual === 'monthly-box' ? 'monthly-box' : undefined,
+        accentColor: typeof data.accentColor === 'string' ? data.accentColor : '#007A6E',
+        highlightNote: typeof data.highlightNote === 'string' ? data.highlightNote : undefined,
+        rating: Number(data.rating ?? 4.9),
+        reviewCount: Number(data.reviewCount ?? 12),
+        stock: Math.max(0, Math.round(Number(data.stock ?? 50))),
+        isCustomizableBox: Boolean(data.isCustomizableBox),
+        nutrition: {
+          servingSize: String(rawNutrition.servingSize ?? '60g'),
+          calories: Number(rawNutrition.calories ?? 220),
+          protein: Number(rawNutrition.protein ?? 20),
+          carbs: Number(rawNutrition.carbs ?? 18),
+          netCarbs: Number(rawNutrition.netCarbs ?? 4),
+          fiber: Number(rawNutrition.fiber ?? 6),
+          sugar: Number(rawNutrition.sugar ?? 2),
+          addedSugar: Number(rawNutrition.addedSugar ?? 0),
+          fat: Number(rawNutrition.fat ?? 10),
+        },
+        ingredients: Array.isArray(data.ingredients)
+          ? data.ingredients.map(String)
+          : ['Pea protein isolate', 'Whole roasted nuts', 'Dates', 'Chicory root fiber'],
+        allergens: Array.isArray(data.allergens)
+          ? data.allergens.map(String)
+          : ['Crafted in a facility that handles nuts and dairy.'],
+        dietary: Array.isArray(data.dietary)
+          ? data.dietary.map(String)
+          : ['Plant-Based', 'Gluten-Free', 'Zero Added Sugar'],
+        packOptions:
+          packOptions.length > 0
+            ? packOptions
+            : [
+                {
+                  id: 'single',
+                  label: 'Single Bar (60g)',
+                  barsCount: 1,
+                  price: Math.max(1, Number(data.price ?? 249)),
+                  originalPrice: Math.max(1, Number(data.originalPrice ?? 299)),
+                },
+              ],
+        isHidden: Boolean(data.isHidden),
+        isCustom: Boolean(data.isCustom),
+      };
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export function mergeCatalogProducts(defaults: Product[], overrides: Product[]): Product[] {
+  const overrideById = new Map(overrides.map((p) => [p.id, p]));
+  const defaultIds = new Set(defaults.map((p) => p.id));
+
+  const mergedDefaults = defaults.map((base) => {
+    const ov = overrideById.get(base.id);
+    if (!ov) return base;
+    return {
+      ...base,
+      ...ov,
+      image: ov.image ?? base.image,
+      ingredients: ov.ingredients.length > 0 ? ov.ingredients : base.ingredients,
+      allergens: ov.allergens.length > 0 ? ov.allergens : base.allergens,
+      dietary: ov.dietary.length > 0 ? ov.dietary : base.dietary,
+      isCustom: false,
+    };
+  });
+
+  const customItems = overrides
+    .filter((item) => !defaultIds.has(item.id))
+    .map((item) => ({ ...item, isCustom: true }));
+
+  return [...mergedDefaults, ...customItems];
+}
+
+export async function saveCatalogProductAdmin(product: Product): Promise<void> {
+  const path = `catalog/${product.id}`;
+  const cleanPacks = product.packOptions.slice(0, 8).map((pack, idx) => {
+    const cleanPack: Record<string, unknown> = {
+      id: truncate(pack.id || `pack-${idx + 1}`, 60),
+      label: truncate(pack.label || `Pack ${idx + 1}`, 80),
+      barsCount: Math.max(1, Math.min(100, Math.round(Number(pack.barsCount) || 1))),
+      price: Math.max(1, Math.min(100000, Math.round(Number(pack.price) || 1))),
+      originalPrice: Math.max(1, Math.min(100000, Math.round(Number(pack.originalPrice) || Number(pack.price) || 1))),
+    };
+    if (pack.note && pack.note.trim()) {
+      cleanPack.note = truncate(pack.note, 60);
+    }
+    return cleanPack;
+  });
+
+  const payload: Record<string, unknown> = {
+    id: truncate(product.id, 128),
+    name: truncate(product.name, 160),
+    shortName: truncate(product.shortName || product.name, 80),
+    category: product.category,
+    categoryLabel: truncate(product.categoryLabel, 60),
+    tagline: truncate(product.tagline, 240),
+    description: truncate(product.description, 600),
+    longDescription: truncate(product.longDescription || product.description, 1200),
+    price: Math.max(1, Math.min(100000, Math.round(Number(product.price) || 1))),
+    originalPrice: Math.max(
+      1,
+      Math.min(100000, Math.round(Number(product.originalPrice) || Number(product.price) || 1))
+    ),
+    imageAlt: truncate(product.imageAlt || product.name, 200),
+    accentColor: truncate(product.accentColor || '#007A6E', 24),
+    rating: Number(product.rating || 4.9),
+    reviewCount: Math.max(0, Math.round(Number(product.reviewCount || 0))),
+    stock: Math.max(0, Math.min(100000, Math.round(Number(product.stock) || 0))),
+    isCustomizableBox: Boolean(product.isCustomizableBox),
+    nutrition: {
+      servingSize: truncate(product.nutrition.servingSize || '60g', 24),
+      calories: Math.max(0, Math.round(Number(product.nutrition.calories) || 0)),
+      protein: Math.max(0, Math.round(Number(product.nutrition.protein) || 0)),
+      carbs: Math.max(0, Math.round(Number(product.nutrition.carbs) || 0)),
+      netCarbs: Math.max(0, Math.round(Number(product.nutrition.netCarbs) || 0)),
+      fiber: Math.max(0, Math.round(Number(product.nutrition.fiber) || 0)),
+      sugar: Math.max(0, Math.round(Number(product.nutrition.sugar) || 0)),
+      addedSugar: Math.max(0, Math.round(Number(product.nutrition.addedSugar) || 0)),
+      fat: Math.max(0, Math.round(Number(product.nutrition.fat) || 0)),
+    },
+    ingredients: product.ingredients.slice(0, 20).map((i) => truncate(i, 120)),
+    allergens: product.allergens.slice(0, 10).map((a) => truncate(a, 160)),
+    dietary: product.dietary.slice(0, 10).map((d) => truncate(d, 60)),
+    packOptions: cleanPacks,
+    isHidden: Boolean(product.isHidden),
+    isCustom: Boolean(product.isCustom),
+    updatedAt: serverTimestamp(),
+  };
+
+  const storedImage = normalizeStoredImagePath(product.image);
+  if (storedImage) {
+    payload.image = storedImage;
+  }
+  if (product.customVisual) {
+    payload.customVisual = product.customVisual;
+  }
+  if (product.highlightNote && product.highlightNote.trim()) {
+    payload.highlightNote = truncate(product.highlightNote, 60);
+  }
+
+  try {
+    await setDoc(doc(db, 'catalog', product.id), payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteCatalogProductAdmin(productId: string): Promise<void> {
+  const path = `catalog/${productId}`;
+  try {
+    await deleteDoc(doc(db, 'catalog', productId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function fetchPromoOffers(): Promise<PromoOffer[]> {
+  const path = 'promos';
+  try {
+    const snap = await getDocs(query(collection(db, path), limit(50)));
+    return snap.docs.map((docSnap) => {
+      const data = docSnap.data();
+      return {
+        code: String(data.code ?? docSnap.id).toUpperCase(),
+        discountPercent: Math.max(1, Math.min(90, Number(data.discountPercent ?? 10))),
+        minOrder: Math.max(0, Number(data.minOrder ?? 0)),
+        label: String(data.label ?? 'Special offer'),
+        active: Boolean(data.active ?? true),
+      };
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export function mergePromoOffers(defaults: PromoOffer[], remote: PromoOffer[]): PromoOffer[] {
+  const map = new Map<string, PromoOffer>();
+  for (const offer of defaults) {
+    map.set(offer.code.toUpperCase(), { ...offer, code: offer.code.toUpperCase() });
+  }
+  for (const offer of remote) {
+    map.set(offer.code.toUpperCase(), { ...offer, code: offer.code.toUpperCase() });
+  }
+  return Array.from(map.values());
+}
+
+export async function savePromoOfferAdmin(offer: PromoOffer): Promise<PromoOffer> {
+  const cleanCode = offer.code
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9_-]/g, '')
+    .slice(0, 24);
+  const path = `promos/${cleanCode}`;
+  const cleanOffer: PromoOffer = {
+    code: cleanCode,
+    discountPercent: Math.max(1, Math.min(90, Math.round(Number(offer.discountPercent) || 10))),
+    minOrder: Math.max(0, Math.min(500000, Math.round(Number(offer.minOrder) || 0))),
+    label: truncate(offer.label || `${offer.discountPercent}% off`, 120),
+    active: Boolean(offer.active),
+  };
+
+  try {
+    await setDoc(doc(db, 'promos', cleanCode), {
+      ...cleanOffer,
+      updatedAt: serverTimestamp(),
+    });
+    return cleanOffer;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deletePromoOfferAdmin(code: string): Promise<void> {
+  const cleanCode = code.trim().toUpperCase();
+  const path = `promos/${cleanCode}`;
+  try {
+    await deleteDoc(doc(db, 'promos', cleanCode));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
   }
 }

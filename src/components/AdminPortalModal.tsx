@@ -11,10 +11,11 @@ import {
   Search,
   ShieldCheck,
   ShoppingBag,
+  Tag,
   Users,
   X,
 } from 'lucide-react';
-import { SNACKERGY_PRODUCTS, formatINR } from '../data/products';
+import { formatINR, type Product, type PromoOffer } from '../data/products';
 import {
   ADMIN_EMAIL,
   DEFAULT_ADMIN_PIN,
@@ -30,16 +31,23 @@ import {
   type CustomerProfile,
 } from '../lib/firebase';
 import type { OrderRecord, OrderStatus } from '../types/cart';
+import { AdminItemsTab, AdminPromosTab } from './AdminCatalogAndPromoTabs';
 
 interface AdminPortalModalProps {
   isOpen: boolean;
   user: User | null;
+  catalogProducts: Product[];
+  promoOffers: PromoOffer[];
+  onSaveCatalogProduct: (product: Product) => Promise<void>;
+  onDeleteOrResetCatalogProduct: (product: Product) => Promise<void>;
+  onSavePromoOffer: (offer: PromoOffer) => Promise<void>;
+  onDeletePromoOffer: (code: string) => Promise<void>;
   onClose: () => void;
   onOpenInvoice: (order: OrderRecord) => void;
   onOrderStatusChanged?: (orderId: string, status: OrderStatus) => void;
 }
 
-type AdminTab = 'orders' | 'customers' | 'items';
+type AdminTab = 'orders' | 'customers' | 'items' | 'promos';
 
 const ORDER_STATUS_OPTIONS: OrderStatus[] = [
   'Confirmed — Preparing Shipment',
@@ -66,6 +74,12 @@ function formatDateTime(iso?: string): string {
 export function AdminPortalModal({
   isOpen,
   user,
+  catalogProducts,
+  promoOffers,
+  onSaveCatalogProduct,
+  onDeleteOrResetCatalogProduct,
+  onSavePromoOffer,
+  onDeletePromoOffer,
   onClose,
   onOpenInvoice,
   onOrderStatusChanged,
@@ -659,7 +673,19 @@ export function AdminPortalModal({
               }`}
             >
               <Package className="w-4 h-4" aria-hidden="true" />
-              <span>Items &amp; Catalog ({SNACKERGY_PRODUCTS.length})</span>
+              <span>Items &amp; Catalog ({catalogProducts.length})</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('promos')}
+              className={`inline-flex items-center gap-2 px-4 py-2.5 text-xs sm:text-sm font-semibold border-b-2 transition-colors whitespace-nowrap cursor-pointer ${
+                activeTab === 'promos'
+                  ? 'border-[#007A6E] text-[#007A6E]'
+                  : 'border-transparent text-[#5C6360] hover:text-[#171918]'
+              }`}
+            >
+              <Tag className="w-4 h-4" aria-hidden="true" />
+              <span>Promos &amp; Offers ({promoOffers.filter((p) => p.active).length})</span>
             </button>
           </div>
 
@@ -900,79 +926,23 @@ export function AdminPortalModal({
               </div>
             )}
 
-            {/* TAB 3: ITEMS & CATALOG DETAILS */}
+            {/* TAB 3: EDITABLE ITEMS & CATALOG */}
             {activeTab === 'items' && (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-                {SNACKERGY_PRODUCTS.map((product) => {
-                  const sales = itemSalesMap.get(product.id);
-                  return (
-                    <div
-                      key={product.id}
-                      className="p-4 rounded-xl bg-white border border-[#171918]/10 flex flex-col justify-between gap-3"
-                    >
-                      <div className="flex items-start gap-3.5">
-                        <div className="w-16 h-16 rounded-xl overflow-hidden bg-[#ECE8DF] border border-[#171918]/8 shrink-0 flex items-center justify-center">
-                          {product.image ? (
-                            <img
-                              src={product.image}
-                              alt={product.name}
-                              className="w-full h-full object-cover"
-                            />
-                          ) : (
-                            <span className="font-mono text-xs font-bold text-[#007A6E]">12×</span>
-                          )}
-                        </div>
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-start justify-between gap-2">
-                            <h3 className="text-sm font-bold text-[#171918] leading-snug">
-                              {product.name}
-                            </h3>
-                            <span className="font-mono text-xs font-semibold text-[#007A6E] shrink-0">
-                              {formatINR(product.price)}
-                            </span>
-                          </div>
-                          <p className="text-[11px] text-[#5C6360] mt-0.5">
-                            {product.nutrition.protein}g protein · {product.nutrition.calories} kcal ·{' '}
-                            {product.nutrition.addedSugar}g added sugar · {product.nutrition.servingSize} · Stock:{' '}
-                            <span className="font-mono text-[#171918]">{product.stock}</span>
-                          </p>
-                          <div className="mt-2 flex flex-wrap gap-1.5">
-                            {product.packOptions.map((pack) => (
-                              <span
-                                key={pack.id}
-                                className="text-[11px] font-mono px-2 py-0.5 rounded bg-[#FAF9F6] border border-[#171918]/10 text-[#171918]"
-                              >
-                                {pack.label}: {formatINR(pack.price)}
-                              </span>
-                            ))}
-                          </div>
-                        </div>
-                      </div>
+              <AdminItemsTab
+                products={catalogProducts}
+                itemSalesMap={itemSalesMap}
+                onSaveProduct={onSaveCatalogProduct}
+                onDeleteOrResetProduct={onDeleteOrResetCatalogProduct}
+              />
+            )}
 
-                      <div className="pt-3 border-t border-[#171918]/8 flex flex-wrap items-center justify-between gap-2 text-xs">
-                        <div className="text-[#5C6360]">
-                          Packs sold:{' '}
-                          <strong className="font-mono text-[#171918] tabular-nums">
-                            {sales?.unitsSold ?? 0}
-                          </strong>
-                          {sales && sales.packBreakdown.size > 0 && (
-                            <span className="ml-1.5 text-[11px]">
-                              (
-                              {Array.from(sales.packBreakdown.entries())
-                                .map(([label, qty]) => `${qty}× ${label}`)
-                                .join(', ')}
-                              )
-                            </span>
-                          )}
-                        </div>
-                        <span className="font-mono font-bold text-[#007A6E] tabular-nums">
-                          {formatINR(sales?.revenue ?? 0)}
-                        </span>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
+            {/* TAB 4: PROMOS & OFFERS */}
+            {activeTab === 'promos' && (
+              <AdminPromosTab
+                promos={promoOffers}
+                onSavePromo={onSavePromoOffer}
+                onDeletePromo={onDeletePromoOffer}
+              />
             )}
           </div>
         </div>

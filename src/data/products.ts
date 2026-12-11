@@ -46,6 +46,16 @@ export interface Product {
   allergens: string[];
   dietary: string[];
   packOptions: PackOption[];
+  isHidden?: boolean;
+  isCustom?: boolean;
+}
+
+export interface PromoOffer {
+  code: string;
+  discountPercent: number;
+  minOrder: number;
+  label: string;
+  active: boolean;
 }
 
 export interface ReviewItem {
@@ -68,6 +78,25 @@ export interface CraftPillar {
 
 const assetPath = (relativePath: string) =>
   `${import.meta.env.BASE_URL}${relativePath.replace(/^\//, '')}`;
+
+export function resolveProductImage(rawImage?: string): string | undefined {
+  if (!rawImage) return undefined;
+  const trimmed = rawImage.trim();
+  if (!trimmed) return undefined;
+  if (/^https?:\/\//i.test(trimmed) || trimmed.startsWith('data:')) {
+    return trimmed;
+  }
+  const normalized = trimmed.replace(/^\/Clean-Protein-Bars\//, '').replace(/^\//, '');
+  return assetPath(normalized);
+}
+
+export const PRESET_PRODUCT_IMAGES: { label: string; path: string }[] = [
+  { label: 'Dark Chocolate Bar', path: 'src/assets/images/bar_dark_chocolate_1796907740932.jpg' },
+  { label: 'Peanut Butter Bar', path: 'src/assets/images/bar_peanut_butter_1796907739843.jpg' },
+  { label: 'Cookies & Cream Bar', path: 'src/assets/images/bar_cookies_cream_1796907739050.jpg' },
+  { label: 'Mixed Berry Bar', path: 'src/assets/images/bar_mixed_berry_1796907740822.jpg' },
+  { label: 'Variety Pack Box', path: 'src/assets/images/bundle_variety_box_1796907747369.jpg' },
+];
 
 export const HERO_IMAGE = assetPath('src/assets/images/hero_snackergy_bars_1796907736450.jpg');
 
@@ -429,6 +458,16 @@ export const PROMO_CODES: Record<string, { discountPercent: number; minOrder: nu
   FIRST10: { discountPercent: 10, minOrder: 0, label: '10% welcome discount' },
   SNACK20: { discountPercent: 20, minOrder: 1499, label: '20% off orders above ₹1,499' },
 };
+
+export const DEFAULT_PROMO_OFFERS: PromoOffer[] = Object.entries(PROMO_CODES).map(
+  ([code, rule]) => ({
+    code,
+    discountPercent: rule.discountPercent,
+    minOrder: rule.minOrder,
+    label: rule.label,
+    active: true,
+  })
+);
 
 export const FREE_SHIPPING_THRESHOLD = 999;
 export const STANDARD_SHIPPING_FEE = 79;
