@@ -8,6 +8,7 @@ import {
   Minus,
   Pencil,
   Plus,
+  Printer,
   ShoppingBag,
   Trash2,
   UserCheck,
@@ -38,6 +39,7 @@ interface CartDrawerProps {
   onRemoveItem: (lineId: string) => void;
   onApplyPromo: (code: string | null) => void;
   onPlaceOrder: (order: OrderRecord) => Promise<void>;
+  onOpenInvoice: (order: OrderRecord) => void;
 }
 
 type DrawerStep = 'bag' | 'checkout' | 'confirmed';
@@ -59,6 +61,7 @@ export function CartDrawer({
   onRemoveItem,
   onApplyPromo,
   onPlaceOrder,
+  onOpenInvoice,
 }: CartDrawerProps) {
   const [step, setStep] = useState<DrawerStep>('bag');
   const [promoInput, setPromoInput] = useState('');
@@ -843,13 +846,23 @@ export function CartDrawer({
               </div>
             </div>
 
-            <button
-              type="button"
-              onClick={onClose}
-              className="mt-8 w-full h-12 rounded-lg bg-[#171918] text-white text-sm font-semibold hover:bg-[#007A6E] transition-colors cursor-pointer"
-            >
-              Continue Shopping
-            </button>
+            <div className="mt-8 space-y-2.5">
+              <button
+                type="button"
+                onClick={() => onOpenInvoice(confirmedOrder)}
+                className="w-full h-12 rounded-lg bg-[#007A6E] text-white text-sm font-semibold hover:bg-[#00635A] transition-colors flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <Printer className="w-4 h-4" aria-hidden="true" />
+                <span>Print / Preview Invoice</span>
+              </button>
+              <button
+                type="button"
+                onClick={onClose}
+                className="w-full h-11 rounded-lg bg-[#171918] text-white text-sm font-semibold hover:bg-[#2C312F] transition-colors cursor-pointer"
+              >
+                Continue Shopping
+              </button>
+            </div>
           </div>
         )}
       </div>

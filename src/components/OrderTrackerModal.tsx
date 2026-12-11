@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { Check, Package, X } from 'lucide-react';
+import { Check, Package, Printer, X } from 'lucide-react';
 import { formatINR } from '../data/products';
 import type { OrderRecord } from '../types/cart';
 
@@ -7,9 +7,15 @@ interface OrderTrackerModalProps {
   isOpen: boolean;
   orders: OrderRecord[];
   onClose: () => void;
+  onOpenInvoice: (order: OrderRecord) => void;
 }
 
-export function OrderTrackerModal({ isOpen, orders, onClose }: OrderTrackerModalProps) {
+export function OrderTrackerModal({
+  isOpen,
+  orders,
+  onClose,
+  onOpenInvoice,
+}: OrderTrackerModalProps) {
   const [lookupId, setLookupId] = useState('');
   const [selectedOrder, setSelectedOrder] = useState<OrderRecord | null>(null);
   const [notFound, setNotFound] = useState(false);
@@ -165,6 +171,17 @@ export function OrderTrackerModal({ isOpen, orders, onClose }: OrderTrackerModal
                     {item.quantity}× {item.name} · {item.packLabel}
                   </p>
                 ))}
+              </div>
+
+              <div className="pt-3 border-t border-[#171918]/8">
+                <button
+                  type="button"
+                  onClick={() => onOpenInvoice(selectedOrder)}
+                  className="w-full h-10 px-4 rounded-lg border border-[#007A6E] text-[#007A6E] text-xs font-semibold hover:bg-[#007A6E]/8 transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Printer className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Print / View Tax Invoice</span>
+                </button>
               </div>
             </div>
           ) : (

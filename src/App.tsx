@@ -8,6 +8,7 @@ import { CraftAndMacrosSection } from './components/CraftAndMacrosSection';
 import { Footer } from './components/Footer';
 import { Header } from './components/Header';
 import { Hero } from './components/Hero';
+import { InvoicePreviewModal } from './components/InvoicePreviewModal';
 import { MobileBottomNav } from './components/MobileBottomNav';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { OrderTrackerModal } from './components/OrderTrackerModal';
@@ -50,6 +51,7 @@ export default function App() {
   const [cartOpen, setCartOpen] = useState(false);
   const [trackerOpen, setTrackerOpen] = useState(false);
   const [installGuideOpen, setInstallGuideOpen] = useState(false);
+  const [invoiceOrder, setInvoiceOrder] = useState<OrderRecord | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
   // Firebase Authentication readiness & user state
@@ -297,6 +299,7 @@ export default function App() {
     setOrders((prev) => [newOrder, ...prev]);
     setCartItems([]);
     setPromoCode(null);
+    setInvoiceOrder(newOrder);
   };
 
   const handleApplyWelcomePromo = (code: string) => {
@@ -384,6 +387,7 @@ export default function App() {
         onRemoveItem={handleRemoveItem}
         onApplyPromo={setPromoCode}
         onPlaceOrder={handlePlaceOrder}
+        onOpenInvoice={setInvoiceOrder}
       />
 
       {/* Instant Checkout Login Modal (Google Gmail + Phone OTP) */}
@@ -400,6 +404,14 @@ export default function App() {
         isOpen={trackerOpen}
         orders={orders}
         onClose={() => setTrackerOpen(false)}
+        onOpenInvoice={setInvoiceOrder}
+      />
+
+      {/* Printable Tax Invoice Preview Modal */}
+      <InvoicePreviewModal
+        order={invoiceOrder}
+        customerEmail={user?.email}
+        onClose={() => setInvoiceOrder(null)}
       />
 
       {/* Subtle Feedback Toast */}
