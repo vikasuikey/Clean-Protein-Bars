@@ -175,6 +175,57 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    // Validation Blueprint: Public Zero-PII Order Tracking Projection (Split Collection)
+    function isValidOrderTracking(data, orderId) {
+      return data.keys().hasAll([
+          'orderId', 'status', 'city', 'pinCode', 'itemCount',
+          'itemsSummary', 'total', 'paymentMethod', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'orderId', 'status', 'city', 'pinCode', 'itemCount',
+          'itemsSummary', 'total', 'paymentMethod', 'createdAt', 'updatedAt'
+        ])
+        && data.orderId is string && data.orderId == orderId && isValidOrderId(data.orderId)
+        && data.status is string && data.status in ['Confirmed — Preparing Shipment', 'Packed & Dispatched', 'Delivered']
+        && data.city is string && data.city.size() >= 1 && data.city.size() <= 80
+        && data.pinCode is string && data.pinCode.size() == 6 && data.pinCode.matches('^[0-9]{6}$')
+        && data.itemCount is int && data.itemCount >= 1 && data.itemCount <= 500
+        && data.itemsSummary is list && data.itemsSummary.size() >= 1 && data.itemsSummary.size() <= 20
+        && data.itemsSummary[0] is string && data.itemsSummary[0].size() >= 1 && data.itemsSummary[0].size() <= 160
+        && data.total is number && data.total >= 0 && data.total <= 500000
+        && data.paymentMethod is string && data.paymentMethod in ['upi-card', 'cod']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /orderTracking/{orderId} {
+      allow get: if isValidOrderId(orderId);
+      allow list: if false;
+
+      allow create: if isVerifiedUser()
+        && isValidOrderId(orderId)
+        && isValidOrderTracking(incoming(), orderId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          (
+            incoming().status == 'Confirmed — Preparing Shipment'
+            && existsAfter(/databases/$(database)/documents/orders/$(orderId))
+            && getAfter(/databases/$(database)/documents/orders/$(orderId)).data.userId == request.auth.uid
+          ) || isAdmin()
+        );
+
+      allow update: if isAdmin()
+        && isValidOrderId(orderId)
+        && isValidOrderTracking(incoming(), orderId)
+        && incoming().orderId == existing().orderId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+
+      allow delete: if false;
+    }
+
     // Admin Settings (Publicly readable non-PII security hash & payment toggles; writes strictly verified store admin)
     function isValidPaymentGatewaySetting(data) {
       return data.keys().hasAll([

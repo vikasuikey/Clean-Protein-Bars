@@ -272,8 +272,8 @@ export function CatalogSection({
                           >
                             <Minus className="w-3.5 h-3.5" aria-hidden="true" />
                           </button>
-                          <span className="px-2 text-xs font-semibold tabular-nums whitespace-nowrap select-none">
-                            +{inBagQty} Added
+                          <span className="min-w-[2rem] px-1.5 text-center text-sm font-semibold tabular-nums whitespace-nowrap select-none">
+                            {inBagQty}
                           </span>
                           <button
                             type="button"
@@ -303,7 +303,7 @@ export function CatalogSection({
                           <span>
                             {product.isCustomizableBox
                               ? inBagQty > 0
-                                ? `+${inBagQty} Added · Customize`
+                                ? `Customize (${inBagQty})`
                                 : 'Customize'
                               : 'Add to Bag'}
                           </span>

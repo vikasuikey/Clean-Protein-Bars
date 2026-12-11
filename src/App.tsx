@@ -359,10 +359,29 @@ export default function App() {
     setAuthModalOpen(true);
   };
 
+  const handleRequestTrackerAuth = () => {
+    setPendingCheckoutSummary({ total: 0, itemCount: 0 });
+    setAuthModalOpen(true);
+  };
+
+  const handleOrderSynced = useCallback((syncedOrder: OrderRecord) => {
+    setOrders((prev) => {
+      const exists = prev.some((o) => o.orderId === syncedOrder.orderId);
+      if (exists) {
+        return prev.map((o) => (o.orderId === syncedOrder.orderId ? syncedOrder : o));
+      }
+      return [syncedOrder, ...prev].sort(
+        (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+      );
+    });
+  }, []);
+
   const handleAuthSuccess = (signedInUser: User) => {
     setUser(signedInUser);
     setAuthModalOpen(false);
-    setAutoAdvanceCheckout(true);
+    if (cartOpen) {
+      setAutoAdvanceCheckout(true);
+    }
     setToastMessage(
       `Signed in as ${signedInUser.email || signedInUser.phoneNumber || 'Customer'}`
     );
@@ -606,9 +625,13 @@ export default function App() {
       {/* Order Tracking Modal */}
       <OrderTrackerModal
         isOpen={trackerOpen}
+        isAuthModalOpen={authModalOpen}
         orders={orders}
+        user={user}
         onClose={() => setTrackerOpen(false)}
         onOpenInvoice={setInvoiceOrder}
+        onRequestSignIn={handleRequestTrackerAuth}
+        onOrderSynced={handleOrderSynced}
       />
 
       {/* Printable Tax Invoice Preview Modal */}

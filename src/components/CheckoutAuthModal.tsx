@@ -319,13 +319,13 @@ export function CheckoutAuthModal({
         <div className="px-6 py-5 border-b border-[#171918]/10 bg-white flex items-start justify-between gap-4">
           <div>
             <p className="text-xs font-medium text-[#007A6E]">
-              Quick Checkout Sign-In
+              {itemCount > 0 ? 'Quick Checkout Sign-In' : 'Account Sign-In'}
             </p>
             <h2
               id="checkout-auth-title"
               className="mt-1 font-display text-xl font-bold text-[#171918]"
             >
-              Sign in to continue to checkout
+              {itemCount > 0 ? 'Sign in to continue to checkout' : 'Sign in to track your orders'}
             </h2>
             {itemCount > 0 && (
               <p className="mt-1 text-xs text-[#5C6360] tabular-nums">

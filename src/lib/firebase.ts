@@ -19,6 +19,7 @@ import {
   setDoc,
   updateDoc,
   where,
+  writeBatch,
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 import {
@@ -272,9 +273,54 @@ export async function saveCustomerShippingDetails(
   }
 }
 
+export function normalizeOrderIdInput(raw: string): string {
+  const trimmed = raw.trim().toUpperCase().replace(/^#/, '');
+  if (!trimmed) return '';
+  const snkMatch = trimmed.match(/^SNK[\s\-_]*([0-9]{4,8})$/);
+  if (snkMatch) return `SNK-${snkMatch[1]}`;
+  const digitsOnly = trimmed.match(/^([0-9]{4,8})$/);
+  if (digitsOnly) return `SNK-${digitsOnly[1]}`;
+  return trimmed;
+}
+
+export function isValidOrderIdFormat(orderId: string): boolean {
+  return /^SNK-[0-9]{4,8}$/.test(orderId);
+}
+
+function buildOrderTrackingPayload(
+  order: Pick<OrderRecord, 'orderId' | 'status' | 'items' | 'total' | 'paymentMethod' | 'shipping'>,
+  statusOverride?: OrderStatus
+): Record<string, unknown> {
+  const cleanPin = (order.shipping.pinCode || '').replace(/\D/g, '').slice(0, 6);
+  const safePin = cleanPin.length === 6 ? cleanPin : '000000';
+  const safeCity = truncate((order.shipping.city || 'India').trim() || 'India', 80);
+  const itemsSummary = order.items
+    .slice(0, 20)
+    .map((item) => truncate(`${item.quantity}× ${item.name} · ${item.packLabel}`, 160))
+    .filter((entry) => entry.length > 0);
+  const totalCount = order.items.reduce(
+    (sum, item) => sum + Math.max(1, Math.round(item.quantity || 1)),
+    0
+  );
+
+  return {
+    orderId: order.orderId,
+    status: statusOverride ?? order.status,
+    city: safeCity,
+    pinCode: safePin,
+    itemCount: Math.max(1, Math.min(500, totalCount)),
+    itemsSummary: itemsSummary.length > 0 ? itemsSummary : ['Snackergy Order'],
+    total: Number(order.total ?? 0),
+    paymentMethod: order.paymentMethod === 'cod' ? 'cod' : 'upi-card',
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+}
+
 export async function saveOrderToFirestore(order: OrderRecord, user: User): Promise<void> {
   const path = `orders/${order.orderId}`;
-  const ref = doc(db, 'orders', order.orderId);
+  const orderRef = doc(db, 'orders', order.orderId);
+  const trackingRef = doc(db, 'orderTracking', order.orderId);
 
   const compactItems = order.items.slice(0, 20).map((item) => {
     const base: Record<string, unknown> = {
@@ -346,7 +392,10 @@ export async function saveOrderToFirestore(order: OrderRecord, user: User): Prom
   }
 
   try {
-    await setDoc(ref, payload);
+    const batch = writeBatch(db);
+    batch.set(orderRef, payload);
+    batch.set(trackingRef, buildOrderTrackingPayload(order));
+    await batch.commit();
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
   }
@@ -431,6 +480,98 @@ export async function fetchUserOrders(uid: string): Promise<OrderRecord[]> {
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }
+}
+
+export interface PublicOrderTracking {
+  orderId: string;
+  status: OrderStatus;
+  city: string;
+  pinCode: string;
+  itemCount: number;
+  itemsSummary: string[];
+  total: number;
+  paymentMethod: 'upi-card' | 'cod';
+  createdAt: string;
+}
+
+export type OrderLookupResult =
+  | { kind: 'full'; order: OrderRecord }
+  | { kind: 'tracking'; tracking: PublicOrderTracking }
+  | { kind: 'auth_required'; normalizedId: string }
+  | { kind: 'not_found'; normalizedId: string; permissionDenied?: boolean };
+
+export async function lookupOrderForTracking(
+  rawOrderId: string,
+  user: User | null
+): Promise<OrderLookupResult> {
+  const normalizedId = normalizeOrderIdInput(rawOrderId);
+  if (!isValidOrderIdFormat(normalizedId)) {
+    return { kind: 'not_found', normalizedId };
+  }
+
+  let permissionDeniedOnOrder = false;
+
+  // 1. If signed in, look up the full order record directly in Firestore (works for owner & admin across all devices)
+  if (user) {
+    try {
+      const orderSnap = await getDoc(doc(db, 'orders', normalizedId));
+      if (orderSnap.exists()) {
+        return {
+          kind: 'full',
+          order: mapOrderDocument(orderSnap.id, orderSnap.data() as Record<string, unknown>),
+        };
+      }
+    } catch (err) {
+      const code = (err as { code?: string })?.code ?? '';
+      if (code === 'permission-denied') {
+        permissionDeniedOnOrder = true;
+      }
+      // Fall through to zero-PII public tracking lookup
+    }
+  }
+
+  // 2. Check zero-PII public orderTracking projection (works from any device without signing in)
+  try {
+    const trackingSnap = await getDoc(doc(db, 'orderTracking', normalizedId));
+    if (trackingSnap.exists()) {
+      const data = trackingSnap.data() as Record<string, unknown>;
+      const createdAt =
+        data.createdAt instanceof Timestamp
+          ? data.createdAt.toDate().toISOString()
+          : typeof data.createdAt === 'string'
+            ? data.createdAt
+            : new Date().toISOString();
+
+      return {
+        kind: 'tracking',
+        tracking: {
+          orderId: String(data.orderId ?? trackingSnap.id),
+          status: normalizeOrderStatus(data.status),
+          city: String(data.city ?? 'India'),
+          pinCode: String(data.pinCode ?? ''),
+          itemCount: Number(data.itemCount ?? 1),
+          itemsSummary: Array.isArray(data.itemsSummary)
+            ? data.itemsSummary.map((entry) => String(entry))
+            : [],
+          total: Number(data.total ?? 0),
+          paymentMethod: data.paymentMethod === 'cod' ? 'cod' : 'upi-card',
+          createdAt,
+        },
+      };
+    }
+  } catch {
+    // Ignore transient network errors on public tracking fallback
+  }
+
+  if (!user) {
+    return { kind: 'auth_required', normalizedId };
+  }
+
+  return {
+    kind: 'not_found',
+    normalizedId,
+    permissionDenied: permissionDeniedOnOrder,
+  };
 }
 
 function sha256Fallback(message: string): string {
@@ -662,6 +803,29 @@ export async function updateOrderStatusAdmin(
     await updateDoc(doc(db, 'orders', orderId), { status });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+
+  // Keep zero-PII public tracking document in sync (and backfill older orders automatically)
+  try {
+    const trackingRef = doc(db, 'orderTracking', orderId);
+    const trackingSnap = await getDoc(trackingRef);
+    if (trackingSnap.exists()) {
+      await updateDoc(trackingRef, {
+        status,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      const orderSnap = await getDoc(doc(db, 'orders', orderId));
+      if (orderSnap.exists()) {
+        const orderRecord = mapOrderDocument(
+          orderSnap.id,
+          orderSnap.data() as Record<string, unknown>
+        );
+        await setDoc(trackingRef, buildOrderTrackingPayload(orderRecord, status));
+      }
+    }
+  } catch {
+    // Non-blocking: primary /orders/{orderId} status is already updated
   }
 }
 

@@ -167,6 +167,75 @@
         "createdAt"
       ]
     },
+    "OrderTracking": {
+      "title": "OrderTracking",
+      "description": "Public zero-PII shipment status projection keyed by SNK order ID for cross-device order tracking.",
+      "type": "object",
+      "properties": {
+        "orderId": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 20,
+          "pattern": "^SNK-[0-9]{4,8}$",
+          "description": "Order identifier matching the document ID."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Confirmed — Preparing Shipment", "Packed & Dispatched", "Delivered"],
+          "description": "Current shipment lifecycle stage."
+        },
+        "city": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Destination city (no street address or personal info)."
+        },
+        "pinCode": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 6,
+          "pattern": "^[0-9]{6}$",
+          "description": "6-digit Indian PIN code."
+        },
+        "itemCount": {
+          "type": "integer",
+          "description": "Total number of item units in the order."
+        },
+        "itemsSummary": {
+          "type": "array",
+          "description": "Bounded summary list of item names and quantities (1 to 20 strings)."
+        },
+        "total": {
+          "type": "number",
+          "description": "Order total in INR."
+        },
+        "paymentMethod": {
+          "type": "string",
+          "enum": ["upi-card", "cod"],
+          "description": "Payment mode used."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "orderId",
+        "status",
+        "city",
+        "pinCode",
+        "itemCount",
+        "itemsSummary",
+        "total",
+        "paymentMethod",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
     "AdminSecuritySetting": {
       "title": "AdminSecuritySetting",
       "description": "Admin console PIN hash stored strictly for the verified store owner.",
@@ -257,6 +326,10 @@
     "/orders/{orderId}": {
       "schema": { "$ref": "#/entities/Order" },
       "description": "Customer order documents keyed by SNK-XXXX order ID. Owner-scoped for customers; full list and status updates for verified store admin."
+    },
+    "/orderTracking/{orderId}": {
+      "schema": { "$ref": "#/entities/OrderTracking" },
+      "description": "Zero-PII shipment tracking documents keyed by SNK-XXXX order ID. Single-document get allowed by valid ID; list strictly forbidden; writes atomic with order creation or admin status updates."
     },
     "/adminSettings/{settingId}": {
       "schema": { "$ref": "#/entities/AdminSecuritySetting" },
